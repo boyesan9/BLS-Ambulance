@@ -10,6 +10,7 @@ import {
   EquipmentCheckItem,
   EquipmentConditionStatus,
   EquipmentRequisitionRecord,
+  PrintRecordMeta,
 } from '../types';
 import { createFreshChecklist } from '../data/defaultChecklist';
 import {
@@ -46,6 +47,7 @@ export const FUEL_SHEET_TITLE = 'ประวัติการเติมน�
 export const EQUIPMENT_SHEET_TITLE = 'ตรวจความพร้อมอุปกรณ์_BLS';
 export const EQUIPMENT_HISTORY_SHEET_TITLE = 'ประวัติจำนวนอุปกรณ์_BLS';
 export const REQUISITION_SHEET_TITLE = 'เบิกอุปกรณ์_BLS';
+export const PRINT_HISTORY_SHEET_TITLE = 'ประวัติการพิมพ์รายงาน_BLS';
 
 export const INSPECTION_HEADERS = [
   'วัน-เวลาที่ตรวจ',
@@ -219,8 +221,20 @@ export const REQUISITION_HEADERS = [
   'รหัสอ้างอิง (ID)',
 ];
 
+export const PRINT_HISTORY_HEADERS = [
+  'ประเภทเอกสาร',
+  'รายละเอียด / รายการ',
+  'วันที่สร้างรายการ',
+  'ผู้บันทึก / ผู้ตรวจ',
+  'สถานะการพิมพ์',
+  'วัน-เวลาที่พิมพ์ล่าสุด',
+  'ผู้สั่งพิมพ์ล่าสุด',
+  'จำนวนครั้งที่พิมพ์',
+  'รหัสอ้างอิง (ID)',
+];
+
 /**
- * Ensure all 8 required sheets exist in the spreadsheet and have proper headers.
+ * Ensure all required sheets exist in the spreadsheet and have proper headers.
  */
 export async function ensureAllSpreadsheetTabs(
   spreadsheetId: string,
@@ -237,6 +251,7 @@ export async function ensureAllSpreadsheetTabs(
     { title: EQUIPMENT_SHEET_TITLE, headers: EQUIPMENT_HEADERS },
     { title: EQUIPMENT_HISTORY_SHEET_TITLE, headers: EQUIPMENT_HISTORY_HEADERS },
     { title: REQUISITION_SHEET_TITLE, headers: REQUISITION_HEADERS },
+    { title: PRINT_HISTORY_SHEET_TITLE, headers: PRINT_HISTORY_HEADERS },
   ];
 
   if (!accessToken) {
@@ -318,6 +333,7 @@ export async function createInspectionSpreadsheet(
     { title: EQUIPMENT_SHEET_TITLE, headers: EQUIPMENT_HEADERS },
     { title: EQUIPMENT_HISTORY_SHEET_TITLE, headers: EQUIPMENT_HISTORY_HEADERS },
     { title: REQUISITION_SHEET_TITLE, headers: REQUISITION_HEADERS },
+    { title: PRINT_HISTORY_SHEET_TITLE, headers: PRINT_HISTORY_HEADERS },
   ];
 
   const response = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
@@ -1004,6 +1020,8 @@ export async function pullAllDataFromGoogleSheets(
   equipmentInspections: EquipmentInspectionRecord[];
   exactEquipmentItemIds: string[];
   equipmentRequisitions: EquipmentRequisitionRecord[];
+  printedRecords: Record<string, PrintRecordMeta>;
+  printHistoryRowCount: number;
   pulledAt: string;
 }> {
   const pulledAt = new Date().toLocaleString('th-TH');
@@ -1038,6 +1056,7 @@ export async function pullAllDataFromGoogleSheets(
             EQUIPMENT_SHEET_TITLE,
             EQUIPMENT_HISTORY_SHEET_TITLE,
             REQUISITION_SHEET_TITLE,
+            PRINT_HISTORY_SHEET_TITLE,
           ],
         });
         bridgeTabsCache = batchRes?.tabs || {};
@@ -1481,6 +1500,33 @@ export async function pullAllDataFromGoogleSheets(
     }
   }
 
+  // 8. Pull Print Status History (Tab 11: ประวัติการพิมพ์รายงาน_BLS)
+  const printRows = await fetchTabRows(PRINT_HISTORY_SHEET_TITLE, 'A2:I2000');
+  const printedRecords: Record<string, PrintRecordMeta> = {};
+  let printHistoryRowCount = 0;
+  if (printRows.length > 0) {
+    for (const r of printRows) {
+      const recordId = String(r[8] || '').trim();
+      if (!recordId) continue;
+      printHistoryRowCount += 1;
+      const statusText = String(r[4] || '').trim();
+      const printCountRaw = Number(String(r[7] || '').replace(/[^0-9]/g, '')) || 0;
+      const isPrinted =
+        (statusText.includes('พิมพ์แล้ว') && !statusText.includes('ยังไม่')) ||
+        printCountRaw > 0;
+      if (isPrinted) {
+        const printedAtVal = String(r[5] || '').trim();
+        const printedByVal = String(r[6] || '').trim();
+        printedRecords[recordId] = {
+          printed: true,
+          printedAt: printedAtVal && printedAtVal !== '-' ? printedAtVal : '',
+          printedBy: printedByVal && printedByVal !== '-' ? printedByVal : undefined,
+          printCount: Math.max(printCountRaw, 1),
+        };
+      }
+    }
+  }
+
   return {
     vehicles,
     staffList,
@@ -1491,6 +1537,8 @@ export async function pullAllDataFromGoogleSheets(
     equipmentInspections,
     exactEquipmentItemIds,
     equipmentRequisitions,
+    printedRecords,
+    printHistoryRowCount,
     pulledAt,
   };
 }
@@ -2512,6 +2560,178 @@ export async function syncRequisitionsToSheet(
   if (!response.ok) {
     const errorJson = await response.json().catch(() => ({}));
     throw new Error(errorJson.error?.message || `เกิดข้อผิดพลาดในการอัปเดตตารางเบิกอุปกรณ์ลง Google Sheets (${response.status})`);
+  }
+}
+
+export interface PrintHistorySyncDataset {
+  inspections: InspectionRecord[];
+  equipmentInspections: EquipmentInspectionRecord[];
+  equipmentRequisitions: EquipmentRequisitionRecord[];
+  damageRecords: VehicleDamageItem[];
+  printedRecords: Record<string, PrintRecordMeta>;
+}
+
+/**
+ * Build rows for Tab 11: ประวัติการพิมพ์รายงาน_BLS covering all printable records
+ * with explicit status "พิมพ์แล้ว" or "ยังไม่พิมพ์".
+ */
+export function buildPrintHistoryRows(
+  dataset: PrintHistorySyncDataset
+): (string | number)[][] {
+  const rows: (string | number)[][] = [];
+  const seenIds = new Set<string>();
+  const printedMap = dataset.printedRecords || {};
+
+  const makeRow = (
+    moduleLabel: string,
+    title: string,
+    createdDate: string,
+    author: string,
+    id: string
+  ): (string | number)[] => {
+    seenIds.add(id);
+    const meta = printedMap[id];
+    const isPrinted = Boolean(meta?.printed);
+    return [
+      moduleLabel,
+      title,
+      createdDate || '-',
+      author || '-',
+      isPrinted ? 'พิมพ์แล้ว' : 'ยังไม่พิมพ์',
+      isPrinted && meta?.printedAt ? meta.printedAt : '-',
+      isPrinted && meta?.printedBy ? meta.printedBy : '-',
+      isPrinted ? Math.max(meta?.printCount || 1, 1) : 0,
+      id,
+    ];
+  };
+
+  for (const rec of dataset.inspections || []) {
+    if (!rec?.id || seenIds.has(rec.id)) continue;
+    rows.push(
+      makeRow(
+        'ตรวจสภาพรถกู้ชีพ BLS',
+        `${rec.vehicleCode} (${normalizePlateNumber(rec.plateNumber)}) · ${rec.shiftLabel || rec.shift || ''}`.trim(),
+        rec.uploadTimestamp || '-',
+        rec.inspectorName || '-',
+        rec.id
+      )
+    );
+  }
+
+  for (const rec of dataset.equipmentInspections || []) {
+    if (!rec?.id || seenIds.has(rec.id)) continue;
+    const vehInfo = rec.vehicleCode ? ` · ${rec.vehicleCode}` : '';
+    rows.push(
+      makeRow(
+        'ตรวจความพร้อมอุปกรณ์ BLS',
+        `${rec.teamLabel} · วันที่ ${rec.inspectDateFormatted}${vehInfo}`,
+        rec.uploadTimestamp || rec.inspectDateFormatted || '-',
+        rec.inspectorName || '-',
+        rec.id
+      )
+    );
+  }
+
+  for (const rec of dataset.equipmentRequisitions || []) {
+    if (!rec?.id || seenIds.has(rec.id)) continue;
+    rows.push(
+      makeRow(
+        'เบิกอุปกรณ์และเวชภัณฑ์',
+        `${rec.requisitionNo} · ${rec.teamLabel} (${rec.totalItemTypes} รายการ / ${rec.totalQuantity} หน่วย)`,
+        rec.uploadTimestamp || rec.requestDateFormatted || '-',
+        rec.requesterName || '-',
+        rec.id
+      )
+    );
+  }
+
+  for (const item of dataset.damageRecords || []) {
+    if (!item?.id || seenIds.has(item.id)) continue;
+    rows.push(
+      makeRow(
+        'รอยรอบตัวรถ BLS',
+        `${item.vehicleCode} (${normalizePlateNumber(item.plateNumber)}) · ${item.positionArea}`,
+        item.createdAt || '-',
+        item.inspectorName || '-',
+        item.id
+      )
+    );
+  }
+
+  // Preserve any extra printed IDs that might not be in current local lists
+  for (const [id, meta] of Object.entries(printedMap)) {
+    if (!id || seenIds.has(id) || !meta?.printed) continue;
+    rows.push([
+      'รายงานอื่นๆ',
+      id,
+      '-',
+      '-',
+      'พิมพ์แล้ว',
+      meta.printedAt || '-',
+      meta.printedBy || '-',
+      Math.max(meta.printCount || 1, 1),
+      id,
+    ]);
+  }
+
+  return rows;
+}
+
+/**
+ * Mirror / Sync complete Print Status History (พิมพ์แล้ว / ยังไม่พิมพ์) to Tab 11 in Google Sheets.
+ */
+export async function syncPrintHistoryToSheet(
+  spreadsheetId: string,
+  dataset: PrintHistorySyncDataset,
+  accessToken: string
+): Promise<void> {
+  const rows = buildPrintHistoryRows(dataset);
+
+  if (!accessToken && getActiveAppsScriptUrl()) {
+    await callAppsScriptBridge('syncTab', {
+      spreadsheetId,
+      sheetTitle: PRINT_HISTORY_SHEET_TITLE,
+      headers: PRINT_HISTORY_HEADERS,
+      rows,
+    });
+    return;
+  }
+
+  await ensureAllSpreadsheetTabs(spreadsheetId, accessToken);
+
+  const clearUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    PRINT_HISTORY_SHEET_TITLE
+  )}!A2:I2000:clear`;
+
+  await fetch(clearUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+  });
+
+  if (rows.length === 0) return;
+
+  const putUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    PRINT_HISTORY_SHEET_TITLE
+  )}!A2:I${rows.length + 1}?valueInputOption=USER_ENTERED`;
+
+  const response = await fetch(putUrl, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ values: rows }),
+  });
+
+  if (!response.ok) {
+    const errorJson = await response.json().catch(() => ({}));
+    throw new Error(
+      errorJson.error?.message ||
+        `เกิดข้อผิดพลาดในการอัปเดตประวัติการพิมพ์ลง Google Sheets (${response.status})`
+    );
   }
 }
 

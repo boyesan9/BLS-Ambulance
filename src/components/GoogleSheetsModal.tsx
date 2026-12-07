@@ -8,6 +8,7 @@ import {
   FuelLogRecord,
   EquipmentInspectionRecord,
   EquipmentRequisitionRecord,
+  PrintRecordMeta,
 } from '../types';
 import {
   X,
@@ -26,6 +27,7 @@ import {
   Fuel,
   PackageCheck,
   PackagePlus,
+  Printer,
   Copy,
   Check,
   FolderOpen,
@@ -46,6 +48,7 @@ import {
   syncFuelLogsToSheet,
   syncEquipmentInspectionsToSheet,
   syncRequisitionsToSheet,
+  syncPrintHistoryToSheet,
   INSPECTION_SHEET_TITLE,
   FOUR_SIDE_PHOTOS_SHEET_TITLE,
   VEHICLES_SHEET_TITLE,
@@ -55,6 +58,7 @@ import {
   FUEL_SHEET_TITLE,
   EQUIPMENT_SHEET_TITLE,
   REQUISITION_SHEET_TITLE,
+  PRINT_HISTORY_SHEET_TITLE,
 } from '../services/googleSheets';
 import { uploadInspectionMediaToDrive, saveMasterDatabaseToDrive } from '../services/googleDrive';
 import { googleSignIn, getAccessToken } from '../services/firebaseAuth';
@@ -105,6 +109,7 @@ interface GoogleSheetsModalProps {
     equipmentInspections?: EquipmentInspectionRecord[];
     exactEquipmentItemIds?: string[];
     equipmentRequisitions?: EquipmentRequisitionRecord[];
+    printedRecords?: Record<string, PrintRecordMeta>;
   }) => void;
 }
 
@@ -364,6 +369,19 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
       const currentRequisitions = equipmentRequisitions || getStoredEquipmentRequisitions();
       await syncRequisitionsToSheet(res.spreadsheetId, currentRequisitions, token);
 
+      const currentPrinted = getStoredPrintedRecords();
+      await syncPrintHistoryToSheet(
+        res.spreadsheetId,
+        {
+          inspections,
+          equipmentInspections: currentEquipment,
+          equipmentRequisitions: currentRequisitions,
+          damageRecords: currentDamage,
+          printedRecords: currentPrinted,
+        },
+        token
+      );
+
       await appendAuditLogToSheet(
         res.spreadsheetId,
         {
@@ -373,14 +391,14 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
           module: 'ระบบภาพรวม',
           targetItem: res.spreadsheetId,
           operator: `${currentUser.name} (${currentUser.role === 'admin' ? 'Admin' : currentUser.role === 'executive' ? 'Executive' : 'Staff'})`,
-          details: `สร้างชีตครบทั้ง 9 แท็บ: ตรวจสภาพรถ, ถ่ายสภาพรถ 4 ด้าน, รถยนต์ส่วนกลาง (รถกู้ชีพ) (${vehicles.length} คัน), เจ้าหน้าที่ (${staffList.length} คน), รอยรอบคัน (${currentDamage.length} จุด), น้ำมัน (${currentFuel.length} รายการ), ตรวจอุปกรณ์ BLS (${currentEquipment.length} รายการ), เบิกอุปกรณ์ (${currentRequisitions.length} ใบเบิก) และ Audit Log`,
+          details: `สร้างชีตครบทั้ง 11 แท็บ: ตรวจสภาพรถ, ถ่ายสภาพรถ 4 ด้าน, รถยนต์ส่วนกลาง (รถกู้ชีพ) (${vehicles.length} คัน), เจ้าหน้าที่ (${staffList.length} คน), รอยรอบคัน (${currentDamage.length} จุด), น้ำมัน (${currentFuel.length} รายการ), ตรวจอุปกรณ์ BLS (${currentEquipment.length} รายการ + รายวัน), เบิกอุปกรณ์ (${currentRequisitions.length} ใบเบิก), ประวัติการพิมพ์รายงาน และ Audit Log`,
         },
         token
       );
 
       setStatusMessage({
         type: 'success',
-        text: 'สร้าง Google Spreadsheet ครบถ้วนทั้ง 9 แท็บ และซิงค์ข้อมูลเริ่มต้นเรียบร้อยแล้ว!',
+        text: 'สร้าง Google Spreadsheet ครบถ้วนทั้ง 11 แท็บ (รวมประวัติการพิมพ์รายงาน) และซิงค์ข้อมูลเริ่มต้นเรียบร้อยแล้ว!',
       });
     } catch (err: any) {
       console.error(err);
@@ -463,6 +481,19 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
       const currentRequisitions = equipmentRequisitions || getStoredEquipmentRequisitions();
       await syncRequisitionsToSheet(cleanCurrentSheetId, currentRequisitions, activeToken);
 
+      const currentPrinted = getStoredPrintedRecords();
+      await syncPrintHistoryToSheet(
+        cleanCurrentSheetId,
+        {
+          inspections: syncedInspectionsList,
+          equipmentInspections: currentEquipment,
+          equipmentRequisitions: currentRequisitions,
+          damageRecords: currentDamage,
+          printedRecords: currentPrinted,
+        },
+        activeToken
+      );
+
       await saveMasterDatabaseToDrive(activeToken, {
         inspections: syncedInspectionsList,
         vehicles,
@@ -471,7 +502,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
         fuelLogs: currentFuel,
         equipmentInspections: currentEquipment,
         equipmentRequisitions: currentRequisitions,
-        printedRecords: getStoredPrintedRecords(),
+        printedRecords: currentPrinted,
         spreadsheetId: cleanCurrentSheetId,
         spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${cleanCurrentSheetId}/edit`,
         lastSyncedAt: new Date().toLocaleString('th-TH'),
@@ -488,7 +519,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
           module: 'ระบบภาพรวม',
           targetItem: `สเปรดชีต ${cleanCurrentSheetId.slice(0, 10)}...`,
           operator: `${currentUser.name} (${currentUser.role === 'admin' ? 'Admin' : currentUser.role === 'executive' ? 'Executive' : 'Staff'})`,
-          details: `ซิงค์ตรวจสภาพ ${count} รายการ, รถยนต์ส่วนกลาง (รถกู้ชีพ) ${vehicles.length} คัน, เจ้าหน้าที่ ${staffList.length} คน, รอยรอบคัน ${currentDamage.length} จุด, เติมน้ำมัน ${currentFuel.length} ครั้ง, อุปกรณ์ BLS ${currentEquipment.length} รายการ, เบิกอุปกรณ์ ${currentRequisitions.length} ใบเบิก`,
+          details: `ซิงค์ตรวจสภาพ ${count} รายการ, รถยนต์ส่วนกลาง (รถกู้ชีพ) ${vehicles.length} คัน, เจ้าหน้าที่ ${staffList.length} คน, รอยรอบคัน ${currentDamage.length} จุด, เติมน้ำมัน ${currentFuel.length} ครั้ง, อุปกรณ์ BLS ${currentEquipment.length} รายการ, เบิกอุปกรณ์ ${currentRequisitions.length} ใบเบิก และประวัติสถานะการพิมพ์รายงาน`,
         },
         activeToken
       );
@@ -507,7 +538,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
 
       setStatusMessage({
         type: 'success',
-        text: `ซิงค์ข้อมูลลง Google Sheets & โฟลเดอร์ Drive ครบถ้วนทั้ง 10 แท็บ (ตรวจสภาพ ${count}, รูปถ่าย 4 ด้าน ${count}, รถยนต์ส่วนกลาง (รถกู้ชีพ) ${vehicles.length}, เจ้าหน้าที่ ${staffList.length}, รอยรอบคัน ${currentDamage.length}, น้ำมัน ${currentFuel.length}, อุปกรณ์ BLS ${currentEquipment.length} + ประวัติจำนวนรายวัน, เบิกอุปกรณ์ ${currentRequisitions.length})!`,
+        text: `ซิงค์ข้อมูลลง Google Sheets & โฟลเดอร์ Drive ครบถ้วนทั้ง 11 แท็บ (ตรวจสภาพ ${count}, รูปถ่าย 4 ด้าน ${count}, รถยนต์ส่วนกลาง (รถกู้ชีพ) ${vehicles.length}, เจ้าหน้าที่ ${staffList.length}, รอยรอบคัน ${currentDamage.length}, น้ำมัน ${currentFuel.length}, อุปกรณ์ BLS ${currentEquipment.length} + ประวัติจำนวนรายวัน, เบิกอุปกรณ์ ${currentRequisitions.length} และประวัติการพิมพ์รายงาน พิมพ์แล้ว/ยังไม่พิมพ์)!`,
       });
     } catch (err: any) {
       setStatusMessage({
@@ -543,7 +574,8 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
         pulled.damageRecords.length +
         pulled.fuelLogs.length +
         pulled.equipmentInspections.length +
-        pulled.equipmentRequisitions.length;
+        pulled.equipmentRequisitions.length +
+        Object.keys(pulled.printedRecords || {}).length;
 
       if (totalPulled === 0 && !activeToken && !bridgeReady) {
         throw new Error(
@@ -728,6 +760,10 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
               <div className="flex items-center gap-1.5 rounded-lg bg-white/80 p-1.5 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300">
                 <Activity className="h-3.5 w-3.5 text-purple-600 shrink-0" />
                 <span className="truncate">{AUDIT_LOG_SHEET_TITLE}</span>
+              </div>
+              <div className="flex items-center gap-1.5 rounded-lg bg-white/80 p-1.5 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300">
+                <Printer className="h-3.5 w-3.5 text-teal-600 shrink-0" />
+                <span className="truncate">{PRINT_HISTORY_SHEET_TITLE}</span>
               </div>
             </div>
           </div>

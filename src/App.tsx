@@ -98,6 +98,7 @@ import {
   pullEquipmentInspectionsFromSheet,
   appendRequisitionToSheet,
   syncRequisitionsToSheet,
+  syncPrintHistoryToSheet,
 } from './services/googleSheets';
 import {
   uploadInspectionMediaToDrive,
@@ -507,6 +508,7 @@ export default function App() {
     equipmentInspections?: EquipmentInspectionRecord[];
     exactEquipmentItemIds?: string[];
     equipmentRequisitions?: EquipmentRequisitionRecord[];
+    printedRecords?: Record<string, PrintRecordMeta>;
   }) => {
     if (data.vehicles) {
       const cleanVehicles = data.vehicles.filter(
@@ -586,6 +588,11 @@ export default function App() {
       setEquipmentRequisitions(reconciledReq);
       saveAllEquipmentRequisitions(reconciledReq);
     }
+    if (data.printedRecords && Object.keys(data.printedRecords).length > 0) {
+      const mergedPrinted = mergePrintedRecords(getStoredPrintedRecords(), data.printedRecords);
+      savePrintedRecords(mergedPrinted);
+      setPrintedRecords(mergedPrinted);
+    }
 
     setToastNotification({
       type: 'success',
@@ -602,15 +609,19 @@ export default function App() {
 
       const fullInspections = await syncInspectionsFromIndexedDb();
       const spreadsheetId = googleSheetsConfig.spreadsheetId || getActiveSpreadsheetId();
+      const latestDmg = getStoredDamageRecords();
+      const latestEq = getStoredEquipmentInspections();
+      const latestReq = getStoredEquipmentRequisitions();
+      const latestPrinted = getStoredPrintedRecords();
       const payload: MasterDatabasePayload = {
         inspections: fullInspections,
         vehicles: getStoredVehicles(),
         staffList: getStoredStaff(),
-        damageRecords: getStoredDamageRecords(),
+        damageRecords: latestDmg,
         fuelLogs: getStoredFuelLogs(),
-        equipmentInspections: getStoredEquipmentInspections(),
-        equipmentRequisitions: getStoredEquipmentRequisitions(),
-        printedRecords: getStoredPrintedRecords(),
+        equipmentInspections: latestEq,
+        equipmentRequisitions: latestReq,
+        printedRecords: latestPrinted,
         spreadsheetId,
         spreadsheetUrl:
           googleSheetsConfig.spreadsheetUrl ||
@@ -619,7 +630,24 @@ export default function App() {
         version: 1,
       };
 
-      await saveMasterDatabaseToDrive(activeToken, payload);
+      const tasks: Promise<unknown>[] = [saveMasterDatabaseToDrive(activeToken, payload)];
+      if (spreadsheetId) {
+        tasks.push(
+          syncPrintHistoryToSheet(
+            spreadsheetId,
+            {
+              inspections: fullInspections,
+              equipmentInspections: latestEq,
+              equipmentRequisitions: latestReq,
+              damageRecords: latestDmg,
+              printedRecords: latestPrinted,
+            },
+            activeToken
+          ).catch((err) => console.warn('Print history sheet sync warning:', err))
+        );
+      }
+
+      await Promise.allSettled(tasks);
     } catch (err) {
       console.warn('Google Drive master database backup warning:', err);
     }
@@ -776,7 +804,8 @@ export default function App() {
             pulled.damageRecords.length +
             pulled.fuelLogs.length +
             pulled.equipmentInspections.length +
-            pulled.equipmentRequisitions.length;
+            pulled.equipmentRequisitions.length +
+            Object.keys(pulled.printedRecords || {}).length;
 
           // ป้องกันการล้างข้อมูลในเครื่องหากชีตยังไม่ถูกแชร์หรือยังไม่มีข้อมูลเริ่มต้น
           if (totalPulledCount > 0 || driveLoaded) {
@@ -911,6 +940,15 @@ export default function App() {
               saveAllEquipmentRequisitions(reconciledReq);
             }
 
+            const mergedPrinted = mergePrintedRecords(
+              getStoredPrintedRecords(),
+              pulled.printedRecords || {}
+            );
+            if (Object.keys(pulled.printedRecords || {}).length > 0) {
+              savePrintedRecords(mergedPrinted);
+              setPrintedRecords(mergedPrinted);
+            }
+
             const updatedConf = {
               ...googleSheetsConfig,
               spreadsheetId: resolvedSheetId,
@@ -936,13 +974,33 @@ export default function App() {
                 fuelLogs: latestFuel,
                 equipmentInspections: latestEq,
                 equipmentRequisitions: latestReq,
-                printedRecords: getStoredPrintedRecords(),
+                printedRecords: mergedPrinted,
                 spreadsheetId: resolvedSheetId,
                 spreadsheetUrl: updatedConf.spreadsheetUrl,
                 lastSyncedAt: new Date().toLocaleString('th-TH'),
                 version: 1,
               };
               saveMasterDatabaseToDrive(activeToken, snapshotPayload).catch(console.warn);
+
+              // Auto-backfill Tab 11 (ประวัติการพิมพ์รายงาน_BLS) if the sheet doesn't have print status rows yet
+              const printableTotal =
+                finalInspections.length +
+                latestEq.length +
+                latestReq.length +
+                latestDmg.length;
+              if (pulled.printHistoryRowCount === 0 && printableTotal > 0) {
+                syncPrintHistoryToSheet(
+                  resolvedSheetId,
+                  {
+                    inspections: finalInspections,
+                    equipmentInspections: latestEq,
+                    equipmentRequisitions: latestReq,
+                    damageRecords: latestDmg,
+                    printedRecords: mergedPrinted,
+                  },
+                  activeToken
+                ).catch((err) => console.warn('Print history backfill warning:', err));
+              }
             }
           }
         } catch (sheetErr) {
