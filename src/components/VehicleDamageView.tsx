@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AmbulanceVehicle, DamageSeverity, UserProfile, VehicleDamageItem } from '../types';
+import { AmbulanceVehicle, DamageSeverity, PrintRecordMeta, UserProfile, VehicleDamageItem } from '../types';
 import { compressImage } from '../utils/imageCompressor';
 import {
   generateSvgDamagePlaceholder,
@@ -40,6 +40,8 @@ interface VehicleDamageViewProps {
   onSaveDamage: (item: VehicleDamageItem) => void;
   onDeleteDamage: (id: string) => void;
   onUpdateDamageStatus?: (id: string, resolved: boolean) => void;
+  printedRecords?: Record<string, PrintRecordMeta>;
+  onMarkPrinted?: (recordIds: string[], targetLabel?: string) => void;
 }
 
 const POSITION_PRESETS = [
@@ -182,6 +184,8 @@ export const VehicleDamageView: React.FC<VehicleDamageViewProps> = ({
   onSaveDamage,
   onDeleteDamage,
   onUpdateDamageStatus,
+  printedRecords = {},
+  onMarkPrinted,
 }) => {
   const [selectedVehicleFilter, setSelectedVehicleFilter] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
@@ -926,6 +930,10 @@ export const VehicleDamageView: React.FC<VehicleDamageViewProps> = ({
 
   const handlePrintDamagePdf = (items: VehicleDamageItem[]) => {
     if (!items || items.length === 0) return;
+    onMarkPrinted?.(
+      items.map((i) => i.id),
+      reportModalTitle || `${items[0].vehicleCode} (${items.length} จุด)`
+    );
     try {
       setPrintStatus('กำลังจัดรูปแบบเอกสาร A4 และเตรียมภาพหลักฐาน...');
       const htmlContent = buildDamageReportHtml(items, false);
@@ -962,6 +970,10 @@ export const VehicleDamageView: React.FC<VehicleDamageViewProps> = ({
 
   const handleOpenDamageStandaloneTab = (items: VehicleDamageItem[]) => {
     if (!items || items.length === 0) return;
+    onMarkPrinted?.(
+      items.map((i) => i.id),
+      reportModalTitle || `${items[0].vehicleCode} (${items.length} จุด)`
+    );
     try {
       const htmlContent = buildDamageReportHtml(items, true);
       const win = window.open('', '_blank');
@@ -1189,10 +1201,21 @@ export const VehicleDamageView: React.FC<VehicleDamageViewProps> = ({
                 <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
-                      <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                        {item.plateNumber}
-                      </h4>
-                      <span className="text-[10px] text-slate-400 font-mono">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                          {item.plateNumber}
+                        </h4>
+                        {printedRecords[item.id]?.printed && (
+                          <span
+                            className="inline-flex items-center gap-0.5 rounded bg-teal-50 border border-teal-200 px-1.5 py-0.5 text-[10px] font-bold text-teal-700 dark:bg-teal-950/50 dark:border-teal-800 dark:text-teal-300"
+                            title={`พิมพ์แล้วเมื่อ ${printedRecords[item.id].printedAt}${printedRecords[item.id].printedBy ? ` โดย ${printedRecords[item.id].printedBy}` : ''} (${printedRecords[item.id].printCount} ครั้ง)`}
+                          >
+                            <CheckCircle2 className="h-2.5 w-2.5" />
+                            <span>พิมพ์แล้ว</span>
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[10px] text-slate-400 font-mono shrink-0">
                         {item.createdAt}
                       </span>
                     </div>
@@ -1276,11 +1299,23 @@ export const VehicleDamageView: React.FC<VehicleDamageViewProps> = ({
                         onClick={() =>
                           handleOpenReportModal([item], `${item.vehicleCode} · ${item.positionArea}`)
                         }
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2 py-1 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
-                        title="ดูแบบฟอร์มราชการและบันทึกจุดนี้เป็น .PDF ขนาด A4"
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-white ${
+                          printedRecords[item.id]?.printed
+                            ? 'bg-emerald-600 hover:bg-emerald-500'
+                            : 'bg-slate-900 hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500'
+                        }`}
+                        title={
+                          printedRecords[item.id]?.printed
+                            ? `พิมพ์แล้วเมื่อ ${printedRecords[item.id].printedAt} · คลิกเพื่อพิมพ์ซ้ำ`
+                            : 'ดูแบบฟอร์มราชการและบันทึกจุดนี้เป็น .PDF ขนาด A4'
+                        }
                       >
-                        <FileDown className="h-3 w-3" />
-                        <span>.PDF</span>
+                        {printedRecords[item.id]?.printed ? (
+                          <CheckCircle2 className="h-3 w-3" />
+                        ) : (
+                          <FileDown className="h-3 w-3" />
+                        )}
+                        <span>{printedRecords[item.id]?.printed ? 'พิมพ์แล้ว' : '.PDF'}</span>
                       </button>
 
                       {currentUser.role !== 'executive' && (
@@ -1721,9 +1756,19 @@ export const VehicleDamageView: React.FC<VehicleDamageViewProps> = ({
                   <FileDown className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    พิมพ์ / บันทึกเป็น .PDF รายงานบันทึกรอยรอบตัวรถ ({reportModalTitle})
-                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      พิมพ์ / บันทึกเป็น .PDF รายงานบันทึกรอยรอบตัวรถ ({reportModalTitle})
+                    </h3>
+                    {reportModalItems.every((i) => printedRecords[i.id]?.printed) && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        <span>พิมพ์แล้ว</span>
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-500">
                     จำนวน {reportModalItems.length} จุด · เลือกปลายทางเป็น &ldquo;บันทึกเป็น PDF (Save as PDF)&rdquo; ขนาด A4
                   </p>
@@ -1737,11 +1782,19 @@ export const VehicleDamageView: React.FC<VehicleDamageViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handlePrintDamagePdf(reportModalItems)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-sky-500 active:scale-95 transition-all"
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white shadow-sm active:scale-95 transition-all ${
+                    reportModalItems.every((i) => printedRecords[i.id]?.printed)
+                      ? 'bg-emerald-600 hover:bg-emerald-500'
+                      : 'bg-sky-600 hover:bg-sky-500'
+                  }`}
                   title="พิมพ์หรือบันทึกเป็นไฟล์ .PDF ขนาด A4 รูปแบบราชการ"
                 >
                   <Printer className="h-4 w-4" />
-                  <span>พิมพ์ / บันทึกเป็น .PDF</span>
+                  <span>
+                    {reportModalItems.every((i) => printedRecords[i.id]?.printed)
+                      ? 'พิมพ์อีกครั้ง / .PDF'
+                      : 'พิมพ์ / บันทึกเป็น .PDF'}
+                  </span>
                 </button>
                 <button
                   type="button"

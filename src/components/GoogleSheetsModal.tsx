@@ -67,6 +67,7 @@ import {
   getStoredFuelLogs,
   getStoredEquipmentInspections,
   getStoredEquipmentRequisitions,
+  getStoredPrintedRecords,
 } from '../services/storage';
 import {
   callAppsScriptBridge,
@@ -470,6 +471,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
         fuelLogs: currentFuel,
         equipmentInspections: currentEquipment,
         equipmentRequisitions: currentRequisitions,
+        printedRecords: getStoredPrintedRecords(),
         spreadsheetId: cleanCurrentSheetId,
         spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${cleanCurrentSheetId}/edit`,
         lastSyncedAt: new Date().toLocaleString('th-TH'),

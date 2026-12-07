@@ -7,6 +7,7 @@ import {
   FuelLogRecord,
   EquipmentInspectionRecord,
   EquipmentRequisitionRecord,
+  PrintRecordMeta,
 } from '../types';
 import { createFreshChecklist } from '../data/defaultChecklist';
 
@@ -25,6 +26,16 @@ export const DEFAULT_APPS_SCRIPT_URL = (
   import.meta.env.VITE_GOOGLE_APPS_SCRIPT_URL ||
   'https://script.google.com/macros/s/AKfycbwwGwchVxpUSAouAzvDwB8aPd0LAQKYQMZeUrV2UrgwoIB03KNkdVn243-x4a4Y5XtWgw/exec'
 ).trim();
+
+/**
+ * Normalize legacy ambulance plate number (กค 8816 ชุมพร -> กบ 327 ชุมพร) across all records.
+ */
+export function normalizePlateNumber(plate?: string): string {
+  if (!plate) return '';
+  return plate
+    .replace(/กค\s*8816\s*ชุมพร/g, 'กบ 327 ชุมพร')
+    .replace(/กค\s*8816/g, 'กบ 327 ชุมพร');
+}
 
 // Clean SVG ambulance illustration placeholder
 export function generateSvgCarPlaceholder(label: string, angle: string, color = '#2563eb'): string {
@@ -152,11 +163,16 @@ export function getStoredVehicles(): AmbulanceVehicle[] {
     }
     const parsed: AmbulanceVehicle[] = JSON.parse(data);
     if (!Array.isArray(parsed)) return [];
-    // Single Source of Truth: Purge mock demo vehicles
-    const realVehicles = parsed.filter(
-      (v) => v.id !== 'veh-01' && v.id !== 'veh-02' && v.id !== 'veh-03' && v.id !== 'veh-04'
-    );
-    if (realVehicles.length !== parsed.length) {
+    // Single Source of Truth: Purge mock demo vehicles & normalize legacy plate numbers
+    const realVehicles = parsed
+      .filter(
+        (v) => v.id !== 'veh-01' && v.id !== 'veh-02' && v.id !== 'veh-03' && v.id !== 'veh-04'
+      )
+      .map((v) => ({
+        ...v,
+        plateNumber: normalizePlateNumber(v.plateNumber),
+      }));
+    if (realVehicles.length !== parsed.length || JSON.stringify(realVehicles) !== data) {
       localStorage.setItem(VEHICLES_STORAGE_KEY, JSON.stringify(realVehicles));
     }
     return realVehicles;
@@ -168,7 +184,11 @@ export function getStoredVehicles(): AmbulanceVehicle[] {
 
 export function saveVehicles(vehicles: AmbulanceVehicle[]) {
   try {
-    localStorage.setItem(VEHICLES_STORAGE_KEY, JSON.stringify(vehicles));
+    const normalized = vehicles.map((v) => ({
+      ...v,
+      plateNumber: normalizePlateNumber(v.plateNumber),
+    }));
+    localStorage.setItem(VEHICLES_STORAGE_KEY, JSON.stringify(normalized));
   } catch (e) {
     console.error('Error saving vehicles to localStorage', e);
   }
@@ -269,11 +289,16 @@ export function getStoredInspections(): InspectionRecord[] {
     }
     const parsed: InspectionRecord[] = JSON.parse(data);
     if (!Array.isArray(parsed)) return [];
-    // Single Source of Truth: Purge mock demo inspections
-    const realInspections = parsed.filter(
-      (i) => i.id !== 'insp-20261107-001' && i.id !== 'insp-20261106-002'
-    );
-    if (realInspections.length !== parsed.length) {
+    // Single Source of Truth: Purge mock demo inspections & normalize legacy plate numbers
+    let plateChanged = false;
+    const realInspections = parsed
+      .filter((i) => i.id !== 'insp-20261107-001' && i.id !== 'insp-20261106-002')
+      .map((i) => {
+        const nextPlate = normalizePlateNumber(i.plateNumber);
+        if (nextPlate !== i.plateNumber) plateChanged = true;
+        return nextPlate !== i.plateNumber ? { ...i, plateNumber: nextPlate } : i;
+      });
+    if (realInspections.length !== parsed.length || plateChanged) {
       safelyPersistInspections(realInspections);
     }
     return realInspections;
@@ -411,9 +436,11 @@ export async function syncInspectionsFromIndexedDb(): Promise<InspectionRecord[]
     if (idbRecords && idbRecords.length > 0) {
       const localMap = new Map(localRecords.map((r) => [r.id, r]));
       const idbMap = new Map(idbRecords.map((r) => [r.id, r]));
-      const merged: InspectionRecord[] = idbRecords.map((idbRec) =>
-        mergeInspectionRecordMedia(idbRec, localMap.get(idbRec.id))
-      );
+      const merged: InspectionRecord[] = idbRecords.map((idbRec) => {
+        const mergedRec = mergeInspectionRecordMedia(idbRec, localMap.get(idbRec.id));
+        const nextPlate = normalizePlateNumber(mergedRec.plateNumber);
+        return nextPlate !== mergedRec.plateNumber ? { ...mergedRec, plateNumber: nextPlate } : mergedRec;
+      });
       for (const loc of localRecords) {
         if (!idbMap.has(loc.id)) {
           merged.push(loc);
@@ -449,6 +476,7 @@ export function resetToInitialDemoData() {
     localStorage.removeItem(FUEL_LOGS_KEY);
     localStorage.removeItem(EQUIPMENT_INSPECTIONS_KEY);
     localStorage.removeItem(EQUIPMENT_REQUISITIONS_KEY);
+    localStorage.removeItem(PRINTED_RECORDS_KEY);
     idbClearAllInspections().catch(() => {});
   } catch (e) {
     console.error(e);
@@ -576,11 +604,16 @@ export function getStoredDamageRecords(): VehicleDamageItem[] {
     const parsed: VehicleDamageItem[] = JSON.parse(data);
     if (!Array.isArray(parsed)) return [];
 
-    // Purge mock demo items ('dmg-01', 'dmg-02', 'dmg-03') so data matches Google Drive & Sheets exactly
-    const realItems = parsed.filter(
-      (d) => d.id !== 'dmg-01' && d.id !== 'dmg-02' && d.id !== 'dmg-03'
-    );
-    if (realItems.length !== parsed.length) {
+    // Purge mock demo items ('dmg-01', 'dmg-02', 'dmg-03') & normalize legacy plate numbers
+    let plateChanged = false;
+    const realItems = parsed
+      .filter((d) => d.id !== 'dmg-01' && d.id !== 'dmg-02' && d.id !== 'dmg-03')
+      .map((d) => {
+        const nextPlate = normalizePlateNumber(d.plateNumber);
+        if (nextPlate !== d.plateNumber) plateChanged = true;
+        return nextPlate !== d.plateNumber ? { ...d, plateNumber: nextPlate } : d;
+      });
+    if (realItems.length !== parsed.length || plateChanged) {
       localStorage.setItem(DAMAGE_RECORDS_KEY, JSON.stringify(realItems));
     }
     return realItems;
@@ -634,6 +667,203 @@ const FUEL_LOGS_KEY = 'bls_fuel_logs_v1';
 // Single Source of Truth: All fuel logs originate strictly from Google Drive & Sheets
 export const INITIAL_FUEL_LOGS: FuelLogRecord[] = [];
 
+export function parseFuelDateTimestamp(fuelDate?: string, fallback = 0): number {
+  if (!fuelDate) return fallback;
+  const trimmed = String(fuelDate).trim();
+  if (!trimmed) return fallback;
+
+  // Format: DD/MM/YYYY [HH:mm[:ss]] (supports Buddhist Era years >= 2400)
+  const dmyMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (dmyMatch) {
+    const day = Number(dmyMatch[1]);
+    const month = Number(dmyMatch[2]);
+    let year = Number(dmyMatch[3]);
+    if (year >= 2400) year -= 543;
+    const hour = dmyMatch[4] ? Number(dmyMatch[4]) : 0;
+    const minute = dmyMatch[5] ? Number(dmyMatch[5]) : 0;
+    const second = dmyMatch[6] ? Number(dmyMatch[6]) : 0;
+    const ts = new Date(year, month - 1, day, hour, minute, second).getTime();
+    if (Number.isFinite(ts)) return ts;
+  }
+
+  // Format: YYYY-MM-DD [HH:mm[:ss]] (supports Buddhist Era years >= 2400)
+  const ymdMatch = trimmed.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (ymdMatch) {
+    let year = Number(ymdMatch[1]);
+    if (year >= 2400) year -= 543;
+    const month = Number(ymdMatch[2]);
+    const day = Number(ymdMatch[3]);
+    const hour = ymdMatch[4] ? Number(ymdMatch[4]) : 0;
+    const minute = ymdMatch[5] ? Number(ymdMatch[5]) : 0;
+    const second = ymdMatch[6] ? Number(ymdMatch[6]) : 0;
+    const ts = new Date(year, month - 1, day, hour, minute, second).getTime();
+    if (Number.isFinite(ts)) return ts;
+  }
+
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+/**
+ * Recalculates previousOdometer, distanceDriven, kmPerLiter, costPerKm, and pricePerLiter
+ * deterministically per vehicle in ascending odometer order, then sorts newest-first.
+ */
+export function recalculateFuelLogs(logs: FuelLogRecord[]): FuelLogRecord[] {
+  if (!Array.isArray(logs) || logs.length === 0) return [];
+
+  const groups = new Map<string, FuelLogRecord[]>();
+  for (const raw of logs) {
+    if (!raw) continue;
+    const normalized: FuelLogRecord = {
+      ...raw,
+      plateNumber: normalizePlateNumber(raw.plateNumber),
+      odometer: Number.isFinite(Number(raw.odometer)) && Number(raw.odometer) > 0 ? Number(raw.odometer) : 0,
+      liters: Number.isFinite(Number(raw.liters)) && Number(raw.liters) > 0 ? Number(raw.liters) : 0,
+      totalCost: Number.isFinite(Number(raw.totalCost)) && Number(raw.totalCost) > 0 ? Number(raw.totalCost) : 0,
+    };
+    const key =
+      (normalized.vehicleCode || '').trim().toUpperCase() ||
+      (normalized.vehicleId || '').trim() ||
+      'UNKNOWN';
+    const arr = groups.get(key);
+    if (arr) {
+      arr.push(normalized);
+    } else {
+      groups.set(key, [normalized]);
+    }
+  }
+
+  const result: FuelLogRecord[] = [];
+  for (const group of groups.values()) {
+    // Sort ascending by odometer (for positive odometer readings), breaking ties by fuelDate then createdAt
+    const sortedAsc = [...group].sort((a, b) => {
+      if (a.odometer > 0 && b.odometer > 0 && a.odometer !== b.odometer) {
+        return a.odometer - b.odometer;
+      }
+      const tsA = parseFuelDateTimestamp(a.fuelDate, a.createdAt || 0);
+      const tsB = parseFuelDateTimestamp(b.fuelDate, b.createdAt || 0);
+      if (tsA !== tsB) return tsA - tsB;
+      return (a.createdAt || 0) - (b.createdAt || 0);
+    });
+
+    let lastValidOdometer: number | undefined = undefined;
+    for (const curr of sortedAsc) {
+      const pricePerLiter =
+        curr.totalCost > 0 && curr.liters > 0
+          ? Number((curr.totalCost / curr.liters).toFixed(2))
+          : curr.pricePerLiter && Number.isFinite(curr.pricePerLiter) && curr.pricePerLiter > 0
+          ? Number(curr.pricePerLiter.toFixed(2))
+          : undefined;
+
+      if (lastValidOdometer !== undefined && curr.odometer > lastValidOdometer) {
+        const distanceDriven = Number((curr.odometer - lastValidOdometer).toFixed(2));
+        const kmPerLiter =
+          curr.liters > 0 ? Number((distanceDriven / curr.liters).toFixed(2)) : undefined;
+        const costPerKm =
+          curr.totalCost > 0 ? Number((curr.totalCost / distanceDriven).toFixed(2)) : undefined;
+
+        result.push({
+          ...curr,
+          previousOdometer: lastValidOdometer,
+          distanceDriven,
+          kmPerLiter,
+          costPerKm,
+          pricePerLiter,
+        });
+      } else {
+        // First/baseline fill-up (or duplicate/missing odometer): cannot compute interval distance or km/L
+        result.push({
+          ...curr,
+          previousOdometer: undefined,
+          distanceDriven: undefined,
+          kmPerLiter: undefined,
+          costPerKm: undefined,
+          pricePerLiter,
+        });
+      }
+
+      if (curr.odometer > 0) {
+        lastValidOdometer = curr.odometer;
+      }
+    }
+  }
+
+  // Sort newest-first by fuelDate, then odometer descending, then createdAt descending
+  result.sort((a, b) => {
+    const tsA = parseFuelDateTimestamp(a.fuelDate, a.createdAt || 0);
+    const tsB = parseFuelDateTimestamp(b.fuelDate, b.createdAt || 0);
+    if (tsB !== tsA) return tsB - tsA;
+    if ((b.odometer || 0) !== (a.odometer || 0)) return (b.odometer || 0) - (a.odometer || 0);
+    return (b.createdAt || 0) - (a.createdAt || 0);
+  });
+
+  return result;
+}
+
+export interface FuelEfficiencySummary {
+  totalLitersAll: number;
+  totalCostAll: number;
+  totalDistanceAll: number;
+  measuredLogsCount: number;
+  measuredDistance: number;
+  measuredLiters: number;
+  measuredCost: number;
+  avgKmPerLiter: number;
+  avgCostPerKm: number;
+}
+
+/**
+ * Computes distance-weighted average fuel efficiency strictly from fill-up intervals
+ * that have both a valid distanceDriven (> 0) and liters (> 0), excluding baseline fill-up liters.
+ */
+export function computeFuelEfficiencySummary(logs: FuelLogRecord[]): FuelEfficiencySummary {
+  let totalLitersAll = 0;
+  let totalCostAll = 0;
+  let totalDistanceAll = 0;
+  let measuredLogsCount = 0;
+  let measuredDistance = 0;
+  let measuredLiters = 0;
+  let measuredCost = 0;
+
+  for (const log of logs) {
+    const liters = Number(log.liters) || 0;
+    const cost = Number(log.totalCost) || 0;
+    const dist = Number(log.distanceDriven) || 0;
+
+    if (liters > 0) totalLitersAll += liters;
+    if (cost > 0) totalCostAll += cost;
+    if (dist > 0) totalDistanceAll += dist;
+
+    if (dist > 0 && liters > 0) {
+      measuredLogsCount += 1;
+      measuredDistance += dist;
+      measuredLiters += liters;
+      if (cost > 0) measuredCost += cost;
+    }
+  }
+
+  const avgKmPerLiter =
+    measuredLiters > 0 && measuredDistance > 0
+      ? Number((measuredDistance / measuredLiters).toFixed(2))
+      : 0;
+  const avgCostPerKm =
+    measuredCost > 0 && measuredDistance > 0
+      ? Number((measuredCost / measuredDistance).toFixed(2))
+      : 0;
+
+  return {
+    totalLitersAll: Number(totalLitersAll.toFixed(2)),
+    totalCostAll: Number(totalCostAll.toFixed(2)),
+    totalDistanceAll: Number(totalDistanceAll.toFixed(2)),
+    measuredLogsCount,
+    measuredDistance: Number(measuredDistance.toFixed(2)),
+    measuredLiters: Number(measuredLiters.toFixed(2)),
+    measuredCost: Number(measuredCost.toFixed(2)),
+    avgKmPerLiter,
+    avgCostPerKm,
+  };
+}
+
 export function getStoredFuelLogs(): FuelLogRecord[] {
   try {
     const data = localStorage.getItem(FUEL_LOGS_KEY);
@@ -642,7 +872,7 @@ export function getStoredFuelLogs(): FuelLogRecord[] {
     }
     const parsed: FuelLogRecord[] = JSON.parse(data);
     if (!Array.isArray(parsed)) return [];
-    // Single Source of Truth: Purge mock demo fuel logs
+    // Single Source of Truth: Purge mock demo fuel logs, normalize plates, and recalculate odometer chain
     const realLogs = parsed.filter(
       (f) =>
         f.id !== 'fuel-01' &&
@@ -651,10 +881,12 @@ export function getStoredFuelLogs(): FuelLogRecord[] {
         f.id !== 'fuel-04' &&
         f.id !== 'fuel-05'
     );
-    if (realLogs.length !== parsed.length) {
-      localStorage.setItem(FUEL_LOGS_KEY, JSON.stringify(realLogs));
+    const recalculated = recalculateFuelLogs(realLogs);
+    const serialized = JSON.stringify(recalculated);
+    if (serialized !== data) {
+      localStorage.setItem(FUEL_LOGS_KEY, serialized);
     }
-    return realLogs;
+    return recalculated;
   } catch (e) {
     console.error('Error loading fuel logs', e);
     return [];
@@ -681,8 +913,9 @@ export function saveFuelLog(record: FuelLogRecord): FuelLogRecord[] {
     } else {
       list.unshift(record);
     }
-    localStorage.setItem(FUEL_LOGS_KEY, JSON.stringify(list));
-    return list;
+    const recalculated = recalculateFuelLogs(list);
+    localStorage.setItem(FUEL_LOGS_KEY, JSON.stringify(recalculated));
+    return recalculated;
   } catch (e) {
     console.error('Error saving fuel log', e);
     return getStoredFuelLogs();
@@ -692,20 +925,23 @@ export function saveFuelLog(record: FuelLogRecord): FuelLogRecord[] {
 export function deleteFuelLog(id: string): FuelLogRecord[] {
   try {
     const list = getStoredFuelLogs().filter((f) => f.id !== id);
-    localStorage.setItem(FUEL_LOGS_KEY, JSON.stringify(list));
-    return list;
+    const recalculated = recalculateFuelLogs(list);
+    localStorage.setItem(FUEL_LOGS_KEY, JSON.stringify(recalculated));
+    return recalculated;
   } catch (e) {
     console.error('Error deleting fuel log', e);
     return getStoredFuelLogs();
   }
 }
 
-export function saveAllFuelLogs(logs: FuelLogRecord[]) {
+export function saveAllFuelLogs(logs: FuelLogRecord[]): FuelLogRecord[] {
+  const recalculated = recalculateFuelLogs(logs);
   try {
-    localStorage.setItem(FUEL_LOGS_KEY, JSON.stringify(logs));
+    localStorage.setItem(FUEL_LOGS_KEY, JSON.stringify(recalculated));
   } catch (e) {
     console.error('Error saving all fuel logs', e);
   }
+  return recalculated;
 }
 
 export function extractGoogleDriveFileId(url?: string): string | undefined {
@@ -787,7 +1023,17 @@ export function getStoredEquipmentInspections(): EquipmentInspectionRecord[] {
     if (!data) return [];
     const parsed: EquipmentInspectionRecord[] = JSON.parse(data);
     if (!Array.isArray(parsed)) return [];
-    return parsed;
+    let plateChanged = false;
+    const normalized = parsed.map((r) => {
+      if (!r.plateNumber) return r;
+      const nextPlate = normalizePlateNumber(r.plateNumber);
+      if (nextPlate !== r.plateNumber) plateChanged = true;
+      return nextPlate !== r.plateNumber ? { ...r, plateNumber: nextPlate } : r;
+    });
+    if (plateChanged) {
+      localStorage.setItem(EQUIPMENT_INSPECTIONS_KEY, JSON.stringify(normalized));
+    }
+    return normalized;
   } catch (e) {
     console.error('Error loading equipment inspections from localStorage', e);
     return [];
@@ -841,7 +1087,17 @@ export function getStoredEquipmentRequisitions(): EquipmentRequisitionRecord[] {
     if (!data) return [];
     const parsed: EquipmentRequisitionRecord[] = JSON.parse(data);
     if (!Array.isArray(parsed)) return [];
-    return parsed;
+    let plateChanged = false;
+    const normalized = parsed.map((r) => {
+      if (!r.plateNumber) return r;
+      const nextPlate = normalizePlateNumber(r.plateNumber);
+      if (nextPlate !== r.plateNumber) plateChanged = true;
+      return nextPlate !== r.plateNumber ? { ...r, plateNumber: nextPlate } : r;
+    });
+    if (plateChanged) {
+      localStorage.setItem(EQUIPMENT_REQUISITIONS_KEY, JSON.stringify(normalized));
+    }
+    return normalized;
   } catch (e) {
     console.error('Error loading equipment requisitions from localStorage', e);
     return [];
@@ -882,6 +1138,85 @@ export function deleteEquipmentRequisition(id: string): EquipmentRequisitionReco
     console.error('Error deleting equipment requisition', e);
     return getStoredEquipmentRequisitions();
   }
+}
+
+// ============================================
+// สถานะการพิมพ์รายงาน (Printed Status Tracking)
+// ============================================
+const PRINTED_RECORDS_KEY = 'bls_printed_records_v1';
+
+export function getStoredPrintedRecords(): Record<string, PrintRecordMeta> {
+  try {
+    const data = localStorage.getItem(PRINTED_RECORDS_KEY);
+    if (!data) return {};
+    const parsed = JSON.parse(data);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, PrintRecordMeta>;
+  } catch (e) {
+    console.error('Error loading printed records from localStorage', e);
+    return {};
+  }
+}
+
+export function savePrintedRecords(
+  records: Record<string, PrintRecordMeta>
+): Record<string, PrintRecordMeta> {
+  try {
+    localStorage.setItem(PRINTED_RECORDS_KEY, JSON.stringify(records));
+  } catch (e) {
+    console.error('Error saving printed records to localStorage', e);
+  }
+  return records;
+}
+
+export function markRecordsAsPrinted(
+  recordIds: string[],
+  printedBy?: string
+): Record<string, PrintRecordMeta> {
+  const current = getStoredPrintedRecords();
+  const validIds = recordIds.filter((id) => Boolean(id && id.trim()));
+  if (validIds.length === 0) return current;
+
+  const nowStr = new Date().toLocaleString('th-TH', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const next: Record<string, PrintRecordMeta> = { ...current };
+  for (const id of validIds) {
+    const prev = next[id];
+    next[id] = {
+      printed: true,
+      printedAt: nowStr,
+      printedBy: printedBy?.trim() || prev?.printedBy || 'เจ้าหน้าที่',
+      printCount: (prev?.printCount || 0) + 1,
+    };
+  }
+  return savePrintedRecords(next);
+}
+
+export function mergePrintedRecords(
+  localMap: Record<string, PrintRecordMeta>,
+  cloudMap?: Record<string, PrintRecordMeta>
+): Record<string, PrintRecordMeta> {
+  if (!cloudMap || typeof cloudMap !== 'object') return localMap;
+  const merged: Record<string, PrintRecordMeta> = { ...localMap };
+  for (const [id, cloudMeta] of Object.entries(cloudMap)) {
+    if (!cloudMeta || !cloudMeta.printed) continue;
+    const localMeta = merged[id];
+    if (!localMeta || (cloudMeta.printCount || 1) >= (localMeta.printCount || 1)) {
+      merged[id] = {
+        printed: true,
+        printedAt: cloudMeta.printedAt || localMeta?.printedAt || '',
+        printedBy: cloudMeta.printedBy || localMeta?.printedBy,
+        printCount: Math.max(cloudMeta.printCount || 1, localMeta?.printCount || 1),
+      };
+    }
+  }
+  return merged;
 }
 
 

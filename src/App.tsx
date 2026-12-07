@@ -12,6 +12,7 @@ import {
   EquipmentInspectionRecord,
   EquipmentRequisitionRecord,
   EquipmentRequisitionStatus,
+  PrintRecordMeta,
 } from './types';
 import {
   getStoredVehicles,
@@ -41,6 +42,7 @@ import {
   saveFuelLog,
   saveAllFuelLogs,
   deleteFuelLog,
+  recalculateFuelLogs,
   getStoredEquipmentInspections,
   saveEquipmentInspection,
   saveAllEquipmentInspections,
@@ -49,6 +51,10 @@ import {
   saveEquipmentRequisition,
   saveAllEquipmentRequisitions,
   deleteEquipmentRequisition,
+  getStoredPrintedRecords,
+  savePrintedRecords,
+  markRecordsAsPrinted,
+  mergePrintedRecords,
 } from './services/storage';
 import { Navbar, AppViewMode } from './components/Navbar';
 import { LoginView } from './components/LoginView';
@@ -132,6 +138,9 @@ export default function App() {
   );
   const [equipmentRequisitions, setEquipmentRequisitions] = useState<EquipmentRequisitionRecord[]>(() =>
     getStoredEquipmentRequisitions()
+  );
+  const [printedRecords, setPrintedRecords] = useState<Record<string, PrintRecordMeta>>(() =>
+    getStoredPrintedRecords()
   );
 
   const [selectedRecordDetail, setSelectedRecordDetail] = useState<InspectionRecord | null>(null);
@@ -542,13 +551,15 @@ export default function App() {
       saveAllDamageRecords(cleanDamages);
     }
     if (data.fuelLogs) {
-      const cleanFuel = data.fuelLogs.filter(
-        (f) =>
-          f.id !== 'fuel-01' &&
-          f.id !== 'fuel-02' &&
-          f.id !== 'fuel-03' &&
-          f.id !== 'fuel-04' &&
-          f.id !== 'fuel-05'
+      const cleanFuel = recalculateFuelLogs(
+        data.fuelLogs.filter(
+          (f) =>
+            f.id !== 'fuel-01' &&
+            f.id !== 'fuel-02' &&
+            f.id !== 'fuel-03' &&
+            f.id !== 'fuel-04' &&
+            f.id !== 'fuel-05'
+        )
       );
       setFuelLogs(cleanFuel);
       saveAllFuelLogs(cleanFuel);
@@ -599,6 +610,7 @@ export default function App() {
         fuelLogs: getStoredFuelLogs(),
         equipmentInspections: getStoredEquipmentInspections(),
         equipmentRequisitions: getStoredEquipmentRequisitions(),
+        printedRecords: getStoredPrintedRecords(),
         spreadsheetId,
         spreadsheetUrl:
           googleSheetsConfig.spreadsheetUrl ||
@@ -664,13 +676,15 @@ export default function App() {
               saveAllDamageRecords(cleanDriveDamages);
             }
             if (driveData.fuelLogs) {
-              const cleanDriveFuel = driveData.fuelLogs.filter(
-                (f) =>
-                  f.id !== 'fuel-01' &&
-                  f.id !== 'fuel-02' &&
-                  f.id !== 'fuel-03' &&
-                  f.id !== 'fuel-04' &&
-                  f.id !== 'fuel-05'
+              const cleanDriveFuel = recalculateFuelLogs(
+                driveData.fuelLogs.filter(
+                  (f) =>
+                    f.id !== 'fuel-01' &&
+                    f.id !== 'fuel-02' &&
+                    f.id !== 'fuel-03' &&
+                    f.id !== 'fuel-04' &&
+                    f.id !== 'fuel-05'
+                )
               );
               setFuelLogs(cleanDriveFuel);
               saveAllFuelLogs(cleanDriveFuel);
@@ -709,6 +723,14 @@ export default function App() {
             if (driveData.equipmentRequisitions) {
               setEquipmentRequisitions(driveData.equipmentRequisitions);
               saveAllEquipmentRequisitions(driveData.equipmentRequisitions);
+            }
+            if (driveData.printedRecords) {
+              const mergedPrinted = mergePrintedRecords(
+                getStoredPrintedRecords(),
+                driveData.printedRecords
+              );
+              savePrintedRecords(mergedPrinted);
+              setPrintedRecords(mergedPrinted);
             }
             if (driveData.spreadsheetId && !resolvedSheetId) {
               resolvedSheetId = driveData.spreadsheetId;
@@ -831,15 +853,17 @@ export default function App() {
               );
               const currentFuel = getStoredFuelLogs();
               const localMap = new Map(currentFuel.map((f) => [f.id, f]));
-              const reconciledFuel = cleanSheetFuel.map((pf) => {
-                const local = localMap.get(pf.id);
-                return {
-                  ...pf,
-                  receiptPhotoUrl: local?.receiptPhotoUrl || pf.receiptPhotoUrl || pf.receiptDriveUrl || '',
-                  receiptDriveUrl: pf.receiptDriveUrl || local?.receiptDriveUrl,
-                  driveFolderUrl: pf.driveFolderUrl || local?.driveFolderUrl,
-                };
-              });
+              const reconciledFuel = recalculateFuelLogs(
+                cleanSheetFuel.map((pf) => {
+                  const local = localMap.get(pf.id);
+                  return {
+                    ...pf,
+                    receiptPhotoUrl: local?.receiptPhotoUrl || pf.receiptPhotoUrl || pf.receiptDriveUrl || '',
+                    receiptDriveUrl: pf.receiptDriveUrl || local?.receiptDriveUrl,
+                    driveFolderUrl: pf.driveFolderUrl || local?.driveFolderUrl,
+                  };
+                })
+              );
               setFuelLogs(reconciledFuel);
               saveAllFuelLogs(reconciledFuel);
             }
@@ -912,6 +936,7 @@ export default function App() {
                 fuelLogs: latestFuel,
                 equipmentInspections: latestEq,
                 equipmentRequisitions: latestReq,
+                printedRecords: getStoredPrintedRecords(),
                 spreadsheetId: resolvedSheetId,
                 spreadsheetUrl: updatedConf.spreadsheetUrl,
                 lastSyncedAt: new Date().toLocaleString('th-TH'),
@@ -2147,8 +2172,9 @@ export default function App() {
     let syncSucceeded = false;
     let apiActivationUrl: string | undefined;
 
-    // Save locally first
+    // Save locally first and use the recalculated record for cloud sync & audit logging
     const preSavedFuel = saveFuelLog(logToSave);
+    logToSave = preSavedFuel.find((f) => f.id === logToSave.id) || logToSave;
     setFuelLogs(preSavedFuel);
 
     const isAdmin = currentUser?.role === 'admin';
@@ -2216,11 +2242,12 @@ export default function App() {
       saveCurrentDatabaseSnapshotToDrive(activeToken);
     }
 
+    const savedRec = updated.find((f) => f.id === logToSave.id) || logToSave;
     logSystemActivityAndSyncSheets(
       'บันทึกเติมน้ำมัน',
       'ประวัติเติมน้ำมัน',
-      `${log.vehicleCode} (${log.plateNumber})`,
-      `ไมล์: ${log.odometer.toLocaleString()} กม. · ${log.liters} ลิตร · วิ่งได้: ${log.distanceDriven ? `${log.distanceDriven.toLocaleString()} กม.` : '-'} ${driveSucceeded ? '· แนบสลิปใน Drive แล้ว' : ''}`
+      `${savedRec.vehicleCode} (${savedRec.plateNumber})`,
+      `ไมล์: ${savedRec.odometer.toLocaleString()} กม. · ${savedRec.liters} ลิตร · วิ่งได้: ${savedRec.distanceDriven ? `${savedRec.distanceDriven.toLocaleString()} กม.` : '-'}${savedRec.kmPerLiter ? ` · ${savedRec.kmPerLiter.toFixed(2)} กม./ลิตร` : ''} ${driveSucceeded ? '· แนบสลิปใน Drive แล้ว' : ''}`
     );
 
     if (!isAdmin) {
@@ -2256,7 +2283,25 @@ export default function App() {
     }
   };
 
-  const handleDeleteFuelLog = async (id: string) => {
+    const handleMarkPrinted = (
+      recordIds: string[],
+      moduleLabel: string,
+      targetLabel?: string
+    ) => {
+      const validIds = recordIds.filter(Boolean);
+      if (validIds.length === 0) return;
+      const updatedMap = markRecordsAsPrinted(validIds, currentUser?.name);
+      setPrintedRecords(updatedMap);
+      saveCurrentDatabaseSnapshotToDrive();
+      logSystemActivityAndSyncSheets(
+        'พิมพ์รายงาน',
+        moduleLabel,
+        targetLabel || validIds.join(', '),
+        `สั่งพิมพ์ / บันทึก PDF แล้ว (${validIds.length} รายการ)`
+      );
+    };
+
+    const handleDeleteFuelLog = async (id: string) => {
     const target = fuelLogs.find((f) => f.id === id);
     const updated = deleteFuelLog(id);
     setFuelLogs(updated);
@@ -2776,6 +2821,10 @@ export default function App() {
             isSubmitting={isSubmittingEquipment}
             onRefreshCloud={handleTriggerSyncBack}
             isSyncing={isSyncingGSheets}
+            printedRecords={printedRecords}
+            onMarkPrinted={(ids, label) =>
+              handleMarkPrinted(ids, 'ตรวจความพร้อมอุปกรณ์ BLS', label)
+            }
           />
         )}
 
@@ -2788,6 +2837,10 @@ export default function App() {
             onUpdateStatus={handleUpdateRequisitionStatus}
             onDeleteRecord={handleDeleteEquipmentRequisition}
             isSubmitting={isSubmittingRequisition}
+            printedRecords={printedRecords}
+            onMarkPrinted={(ids, label) =>
+              handleMarkPrinted(ids, 'เบิกอุปกรณ์และเวชภัณฑ์', label)
+            }
           />
         )}
 
@@ -2833,6 +2886,7 @@ export default function App() {
             equipmentRequisitions={equipmentRequisitions}
             damageRecords={damageRecords}
             fuelLogs={fuelLogs}
+            printedRecords={printedRecords}
             onNavigateView={setCurrentView}
           />
         )}
@@ -2845,6 +2899,10 @@ export default function App() {
             onSaveDamage={handleSaveDamage}
             onDeleteDamage={handleDeleteDamage}
             onUpdateDamageStatus={handleUpdateDamageStatus}
+            printedRecords={printedRecords}
+            onMarkPrinted={(ids, label) =>
+              handleMarkPrinted(ids, 'รอยรอบตัวรถ BLS', label)
+            }
           />
         )}
 
@@ -2866,12 +2924,30 @@ export default function App() {
         <PrintReportView
           record={recordToPrint}
           staffList={staffList}
+          printMeta={printedRecords[recordToPrint.id]}
+          onMarkPrinted={(id) =>
+            handleMarkPrinted(
+              [id],
+              'ตรวจสภาพรถกู้ชีพ BLS',
+              `${recordToPrint.vehicleCode} (${recordToPrint.plateNumber}) · ${recordToPrint.uploadTimestamp}`
+            )
+          }
           onClose={() => setRecordToPrint(null)}
         />
       )}
 
       <InspectionDetailModal
         record={selectedRecordDetail}
+        printMeta={selectedRecordDetail ? printedRecords[selectedRecordDetail.id] : undefined}
+        onMarkPrinted={(id) =>
+          handleMarkPrinted(
+            [id],
+            'ตรวจสภาพรถกู้ชีพ BLS',
+            selectedRecordDetail
+              ? `${selectedRecordDetail.vehicleCode} (${selectedRecordDetail.plateNumber}) · ${selectedRecordDetail.uploadTimestamp}`
+              : id
+          )
+        }
         onClose={() => setSelectedRecordDetail(null)}
         onSyncGSheets={currentUser?.role === 'admin' ? handleSyncSingleRecord : undefined}
         isSyncing={isSyncingGSheets}

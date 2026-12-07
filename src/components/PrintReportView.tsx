@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { InspectionRecord, UserProfile } from '../types';
-import { Printer, X, ExternalLink, FileDown } from 'lucide-react';
+import { InspectionRecord, PrintRecordMeta, UserProfile } from '../types';
+import { Printer, X, ExternalLink, FileDown, CheckCircle2 } from 'lucide-react';
 import {
   getDriveImageFallbackUrls,
   getStoredStaff,
@@ -11,6 +11,8 @@ import { THAI_MONTHS } from '../data/equipmentChecklist';
 interface PrintReportViewProps {
   record: InspectionRecord;
   staffList?: UserProfile[];
+  printMeta?: PrintRecordMeta;
+  onMarkPrinted?: (recordId: string) => void;
   onClose: () => void;
 }
 
@@ -128,9 +130,13 @@ const ReportPhotoImg: React.FC<{
 export const PrintReportView: React.FC<PrintReportViewProps> = ({
   record,
   staffList,
+  printMeta,
+  onMarkPrinted,
   onClose,
 }) => {
   const [printStatus, setPrintStatus] = useState<string | null>(null);
+  const [localPrinted, setLocalPrinted] = useState<boolean>(Boolean(printMeta?.printed));
+  const isPrinted = Boolean(printMeta?.printed || localPrinted);
   const inspectionDateParts = getThaiInspectionDateParts(
     record.uploadTimestamp,
     record.createdAt,
@@ -507,7 +513,7 @@ export const PrintReportView: React.FC<PrintReportViewProps> = ({
     </div>
 
     <div class="header">
-      <div class="title">ตรวจความพร้อมการใช้งานรถยนต์ส่วนกลาง (รถกู้ชีพ) ทะเบียน กค 8816 ชุมพร</div>
+      <div class="title">ตรวจความพร้อมการใช้งานรถยนต์ส่วนกลาง (รถกู้ชีพ) ทะเบียน กบ 327 ชุมพร</div>
       <div class="org-title">กู้ชีพ อบต.หงษ์เจริญ</div>
       <div class="date-line">ประจำวันที่ <strong>${escapeHtml(inspectionDateParts.day)}</strong> เดือน <strong>${escapeHtml(inspectionDateParts.month)}</strong> พ.ศ. <strong>${escapeHtml(inspectionDateParts.year)}</strong></div>
       <div class="team-line">${isTeam1 ? '☑' : '☐'} ชุดปฏิบัติการที่ 1 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ${isTeam2 ? '☑' : '☐'} ชุดปฏิบัติการที่ 2</div>
@@ -649,6 +655,8 @@ export const PrintReportView: React.FC<PrintReportViewProps> = ({
 
   // Primary: Hidden iframe print-to-PDF (works reliably inside iframes & sets clean PDF filename)
   const handlePrintToPdf = () => {
+    setLocalPrinted(true);
+    onMarkPrinted?.(record.id);
     try {
       setPrintStatus('กำลังจัดรูปแบบเอกสาร A4 และโหลดฟอนต์ราชการ...');
       const htmlContent = generateReportHtml(false);
@@ -688,6 +696,8 @@ export const PrintReportView: React.FC<PrintReportViewProps> = ({
 
   // Secondary: Open formatted A4 official sheet in new tab with dedicated PDF print button
   const handleOpenStandaloneTab = () => {
+    setLocalPrinted(true);
+    onMarkPrinted?.(record.id);
     try {
       const htmlContent = generateReportHtml(true);
       const printWindow = window.open('', '_blank');
@@ -713,9 +723,27 @@ export const PrintReportView: React.FC<PrintReportViewProps> = ({
               <FileDown className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                พิมพ์ / บันทึกเป็น .PDF ใบรายงานผลการตรวจสภาพรถกู้ชีพ BLS (รูปแบบราชการ)
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  พิมพ์ / บันทึกเป็น .PDF ใบรายงานผลการตรวจสภาพรถกู้ชีพ BLS (รูปแบบราชการ)
+                </h3>
+                {isPrinted && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    title={
+                      printMeta?.printedAt
+                        ? `พิมพ์แล้วเมื่อ ${printMeta.printedAt}${printMeta.printedBy ? ` โดย ${printMeta.printedBy}` : ''} (${printMeta.printCount} ครั้ง)`
+                        : 'สั่งพิมพ์แล้ว'
+                    }
+                  >
+                    <CheckCircle2 className="h-3 w-3" />
+                    <span>พิมพ์แล้ว</span>
+                    {printMeta?.printedAt && (
+                      <span className="font-normal opacity-80">· {printMeta.printedAt}</span>
+                    )}
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 รถ {record.vehicleCode} ({record.plateNumber}) · เลือกปลายทางเป็น &ldquo;บันทึกเป็น PDF (Save as PDF)&rdquo; ขนาด A4
               </p>
@@ -732,11 +760,15 @@ export const PrintReportView: React.FC<PrintReportViewProps> = ({
             <button
               type="button"
               onClick={handlePrintToPdf}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-sky-500 active:scale-95 transition-all"
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white shadow-sm active:scale-95 transition-all ${
+                isPrinted
+                  ? 'bg-emerald-600 hover:bg-emerald-500'
+                  : 'bg-sky-600 hover:bg-sky-500'
+              }`}
               title="พิมพ์หรือบันทึกเป็นไฟล์ .PDF ขนาด A4 รูปแบบราชการ"
             >
               <Printer className="h-4 w-4" />
-              <span>พิมพ์ / บันทึกเป็น .PDF</span>
+              <span>{isPrinted ? 'พิมพ์อีกครั้ง / .PDF' : 'พิมพ์ / บันทึกเป็น .PDF'}</span>
             </button>
 
             <button
@@ -767,7 +799,7 @@ export const PrintReportView: React.FC<PrintReportViewProps> = ({
           {/* Formal Government Header (keeps div:nth-of-type(1) and children structure intact) */}
           <div className="border-b-[3px] border-double border-slate-900 pb-4 text-center">
             <h2 className="text-base sm:text-lg font-bold text-slate-950">
-              ตรวจความพร้อมการใช้งานรถยนต์ส่วนกลาง (รถกู้ชีพ) ทะเบียน กค 8816 ชุมพร
+              ตรวจความพร้อมการใช้งานรถยนต์ส่วนกลาง (รถกู้ชีพ) ทะเบียน กบ 327 ชุมพร
             </h2>
             <p className="mt-0.5 text-sm sm:text-base font-bold text-slate-950">
               กู้ชีพ อบต.หงษ์เจริญ

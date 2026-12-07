@@ -12,7 +12,7 @@ import {
   getActiveDriveFolderId,
   getActiveImageDriveFolderId,
 } from './googleBridge';
-import { DEFAULT_IMAGE_DRIVE_FOLDER_URL } from './storage';
+import { DEFAULT_IMAGE_DRIVE_FOLDER_URL, normalizePlateNumber } from './storage';
 
 // Convert base64 data URL to Blob
 export function dataUrlToBlob(dataUrl: string): { blob: Blob; mimeType: string } {
@@ -624,19 +624,7 @@ export async function loadMasterDatabaseFromDrive(
       });
       if (res?.payload && typeof res.payload === 'object') {
         const rawData = res.payload;
-        return {
-          inspections: Array.isArray(rawData.inspections) ? rawData.inspections : [],
-          vehicles: Array.isArray(rawData.vehicles) ? rawData.vehicles : [],
-          staffList: Array.isArray(rawData.staffList) ? rawData.staffList : [],
-          damageRecords: Array.isArray(rawData.damageRecords) ? rawData.damageRecords : [],
-          fuelLogs: Array.isArray(rawData.fuelLogs) ? rawData.fuelLogs : [],
-          equipmentInspections: Array.isArray(rawData.equipmentInspections) ? rawData.equipmentInspections : [],
-          equipmentRequisitions: Array.isArray(rawData.equipmentRequisitions) ? rawData.equipmentRequisitions : [],
-          spreadsheetId: rawData.spreadsheetId,
-          spreadsheetUrl: rawData.spreadsheetUrl,
-          lastSyncedAt: rawData.lastSyncedAt || new Date().toLocaleString('th-TH'),
-          version: rawData.version || 1,
-        };
+        return normalizeMasterDbPlates(rawData);
       }
       return null;
     }
@@ -679,23 +667,36 @@ export async function loadMasterDatabaseFromDrive(
     const rawData = await downloadRes.json();
 
     if (rawData && typeof rawData === 'object') {
-      return {
-        inspections: Array.isArray(rawData.inspections) ? rawData.inspections : [],
-        vehicles: Array.isArray(rawData.vehicles) ? rawData.vehicles : [],
-        staffList: Array.isArray(rawData.staffList) ? rawData.staffList : [],
-        damageRecords: Array.isArray(rawData.damageRecords) ? rawData.damageRecords : [],
-        fuelLogs: Array.isArray(rawData.fuelLogs) ? rawData.fuelLogs : [],
-        equipmentInspections: Array.isArray(rawData.equipmentInspections) ? rawData.equipmentInspections : [],
-        equipmentRequisitions: Array.isArray(rawData.equipmentRequisitions) ? rawData.equipmentRequisitions : [],
-        spreadsheetId: rawData.spreadsheetId,
-        spreadsheetUrl: rawData.spreadsheetUrl,
-        lastSyncedAt: rawData.lastSyncedAt || new Date().toLocaleString('th-TH'),
-        version: rawData.version || 1,
-      };
+      return normalizeMasterDbPlates(rawData);
     }
   } catch (err) {
     console.warn('Error loading master database from Google Drive:', err);
   }
   return null;
+}
+
+function normalizeMasterDbPlates(rawData: any): MasterDatabasePayload {
+  const fixPlate = <T extends { plateNumber?: string }>(item: T): T =>
+    item && item.plateNumber
+      ? { ...item, plateNumber: normalizePlateNumber(item.plateNumber) }
+      : item;
+
+  return {
+    inspections: Array.isArray(rawData.inspections) ? rawData.inspections.map(fixPlate) : [],
+    vehicles: Array.isArray(rawData.vehicles) ? rawData.vehicles.map(fixPlate) : [],
+    staffList: Array.isArray(rawData.staffList) ? rawData.staffList : [],
+    damageRecords: Array.isArray(rawData.damageRecords) ? rawData.damageRecords.map(fixPlate) : [],
+    fuelLogs: Array.isArray(rawData.fuelLogs) ? rawData.fuelLogs.map(fixPlate) : [],
+    equipmentInspections: Array.isArray(rawData.equipmentInspections)
+      ? rawData.equipmentInspections.map(fixPlate)
+      : [],
+    equipmentRequisitions: Array.isArray(rawData.equipmentRequisitions)
+      ? rawData.equipmentRequisitions.map(fixPlate)
+      : [],
+    spreadsheetId: rawData.spreadsheetId,
+    spreadsheetUrl: rawData.spreadsheetUrl,
+    lastSyncedAt: rawData.lastSyncedAt || new Date().toLocaleString('th-TH'),
+    version: rawData.version || 1,
+  };
 }
 

@@ -6,6 +6,7 @@ import {
   EquipmentRequisitionRecord,
   EquipmentRequisitionStatus,
   EquipmentTeamType,
+  PrintRecordMeta,
   UserProfile,
 } from '../types';
 import {
@@ -49,6 +50,8 @@ interface EquipmentRequisitionViewProps {
   onUpdateStatus: (id: string, status: EquipmentRequisitionStatus) => void | Promise<void>;
   onDeleteRecord: (id: string) => void | Promise<void>;
   isSubmitting?: boolean;
+  printedRecords?: Record<string, PrintRecordMeta>;
+  onMarkPrinted?: (recordIds: string[], targetLabel?: string) => void;
 }
 
 export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> = ({
@@ -59,6 +62,8 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
   onUpdateStatus,
   onDeleteRecord,
   isSubmitting = false,
+  printedRecords = {},
+  onMarkPrinted,
 }) => {
   const isExecutive = currentUser.role === 'executive';
   const defaultDate = useMemo(() => getDefaultThaiDateParts(), []);
@@ -591,6 +596,7 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
   };
 
   const handlePrintViaIframe = (rec: EquipmentRequisitionRecord) => {
+    onMarkPrinted?.([rec.id], `${rec.requisitionNo} · ${rec.teamLabel}`);
     const previousTitle = document.title;
     try {
       setPrintStatus('กำลังจัดรูปแบบเอกสาร A4 และโหลดฟอนต์ราชการ...');
@@ -642,6 +648,7 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
   };
 
   const handleOpenStandaloneTab = (rec: EquipmentRequisitionRecord) => {
+    onMarkPrinted?.([rec.id], `${rec.requisitionNo} · ${rec.teamLabel}`);
     try {
       const htmlContent = buildRequisitionPrintHtml(rec, true);
       const win = window.open('', '_blank');
@@ -1247,6 +1254,15 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
                               {rec.vehicleCode}
                             </span>
                           )}
+                          {printedRecords[rec.id]?.printed && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-lg bg-teal-50 border border-teal-200 px-2 py-0.5 text-[10px] font-bold text-teal-700 dark:bg-teal-950/50 dark:border-teal-800 dark:text-teal-300"
+                              title={`พิมพ์แล้วเมื่อ ${printedRecords[rec.id].printedAt}${printedRecords[rec.id].printedBy ? ` โดย ${printedRecords[rec.id].printedBy}` : ''} (${printedRecords[rec.id].printCount} ครั้ง)`}
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              <span>พิมพ์แล้ว</span>
+                            </span>
+                          )}
                         </div>
                         <h3 className="mt-1.5 text-sm font-extrabold text-slate-900 dark:text-white">
                           วันที่ขอเบิก {rec.requestDateFormatted}
@@ -1327,11 +1343,23 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
                       <button
                         type="button"
                         onClick={() => setPrintRecord(rec)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
-                        title="ดูแบบฟอร์มราชการและบันทึกเป็น .PDF ขนาด A4"
+                        className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold text-white ${
+                          printedRecords[rec.id]?.printed
+                            ? 'bg-emerald-600 hover:bg-emerald-500'
+                            : 'bg-slate-900 hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500'
+                        }`}
+                        title={
+                          printedRecords[rec.id]?.printed
+                            ? `พิมพ์แล้วเมื่อ ${printedRecords[rec.id].printedAt} · คลิกเพื่อพิมพ์ซ้ำ`
+                            : 'ดูแบบฟอร์มราชการและบันทึกเป็น .PDF ขนาด A4'
+                        }
                       >
-                        <FileDown className="h-3.5 w-3.5" />
-                        <span>พิมพ์ / .PDF</span>
+                        {printedRecords[rec.id]?.printed ? (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        ) : (
+                          <FileDown className="h-3.5 w-3.5" />
+                        )}
+                        <span>{printedRecords[rec.id]?.printed ? 'พิมพ์แล้ว' : 'พิมพ์ / .PDF'}</span>
                       </button>
 
                       {currentUser.role === 'admin' && (
@@ -1359,9 +1387,20 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
           <div className="my-auto w-full max-w-3xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
               <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  รายละเอียดใบเบิกอุปกรณ์ · {detailRecord.requisitionNo}
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                    รายละเอียดใบเบิกอุปกรณ์ · {detailRecord.requisitionNo}
+                  </h3>
+                  {printedRecords[detailRecord.id]?.printed && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      title={`พิมพ์แล้วเมื่อ ${printedRecords[detailRecord.id].printedAt}`}
+                    >
+                      <CheckCircle2 className="h-3 w-3" />
+                      <span>พิมพ์แล้ว</span>
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-slate-500">
                   {detailRecord.teamLabel} · วันที่ {detailRecord.requestDateFormatted} · ผู้ขอเบิก: {detailRecord.requesterName}
                 </p>
@@ -1374,10 +1413,18 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
                     setDetailRecord(null);
                     setPrintRecord(target);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-500"
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold text-white ${
+                    printedRecords[detailRecord.id]?.printed
+                      ? 'bg-emerald-600 hover:bg-emerald-500'
+                      : 'bg-sky-600 hover:bg-sky-500'
+                  }`}
                 >
                   <FileDown className="h-3.5 w-3.5" />
-                  <span>พิมพ์ / บันทึกเป็น .PDF</span>
+                  <span>
+                    {printedRecords[detailRecord.id]?.printed
+                      ? 'พิมพ์แล้ว (พิมพ์ซ้ำ .PDF)'
+                      : 'พิมพ์ / บันทึกเป็น .PDF'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1433,9 +1480,25 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
                   <FileDown className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    พิมพ์ / บันทึกเป็น .PDF ใบเบิกอุปกรณ์และเวชภัณฑ์ ({printRecord.requisitionNo})
-                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      พิมพ์ / บันทึกเป็น .PDF ใบเบิกอุปกรณ์และเวชภัณฑ์ ({printRecord.requisitionNo})
+                    </h3>
+                    {printedRecords[printRecord.id]?.printed && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                        title={`พิมพ์แล้วเมื่อ ${printedRecords[printRecord.id].printedAt}${printedRecords[printRecord.id].printedBy ? ` โดย ${printedRecords[printRecord.id].printedBy}` : ''} (${printedRecords[printRecord.id].printCount} ครั้ง)`}
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        <span>พิมพ์แล้ว</span>
+                        {printedRecords[printRecord.id].printedAt && (
+                          <span className="font-normal opacity-80">
+                            · {printedRecords[printRecord.id].printedAt}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-500">
                     {printRecord.organizationName} · {printRecord.teamLabel} · เลือกปลายทางเป็น &ldquo;บันทึกเป็น PDF (Save as PDF)&rdquo; ขนาด A4
                   </p>
@@ -1449,11 +1512,19 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
                 <button
                   type="button"
                   onClick={() => handlePrintViaIframe(printRecord)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-sky-500 active:scale-95 transition-all"
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white shadow-sm active:scale-95 transition-all ${
+                    printedRecords[printRecord.id]?.printed
+                      ? 'bg-emerald-600 hover:bg-emerald-500'
+                      : 'bg-sky-600 hover:bg-sky-500'
+                  }`}
                   title="พิมพ์หรือบันทึกเป็นไฟล์ .PDF ขนาด A4 รูปแบบราชการ"
                 >
                   <Printer className="h-4 w-4" />
-                  <span>พิมพ์ / บันทึกเป็น .PDF</span>
+                  <span>
+                    {printedRecords[printRecord.id]?.printed
+                      ? 'พิมพ์อีกครั้ง / .PDF'
+                      : 'พิมพ์ / บันทึกเป็น .PDF'}
+                  </span>
                 </button>
                 <button
                   type="button"

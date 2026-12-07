@@ -1,7 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { AmbulanceVehicle, FuelLogRecord, UserProfile } from '../types';
 import { compressImage } from '../utils/imageCompressor';
-import { toDisplayableDriveImageUrl } from '../services/storage';
+import {
+  toDisplayableDriveImageUrl,
+  recalculateFuelLogs,
+  computeFuelEfficiencySummary,
+} from '../services/storage';
 import {
   Fuel,
   Plus,
@@ -85,40 +89,80 @@ export const FuelLogView: React.FC<FuelLogViewProps> = ({
   const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState<string>('BLS-01');
-  const [manualPlate, setManualPlate] = useState<string>('1กข 4589 กทม.');
+  const [manualPlate, setManualPlate] = useState<string>('กบ 327 ชุมพร');
 
-  // Find latest recorded odometer for current vehicle in form
-  const getPreviousOdometerForVehicle = (targetVehId: string): number | null => {
+  // Always work off deterministically recalculated odometer-chain fuel logs
+  const normalizedFuelLogs = useMemo(() => recalculateFuelLogs(fuelLogs), [fuelLogs]);
+
+  // Find closest prior fuel odometer strictly from actual fuel logs (never from inspection odometer)
+  const getPreviousOdometerForVehicle = (
+    targetVehId: string,
+    targetOdometer?: number
+  ): number | null => {
     if (!targetVehId) return null;
     const veh = vehicles.find((v) => v.id === targetVehId);
-    const logsForVeh = fuelLogs
-      .filter((l) => l.vehicleId === targetVehId || (veh && l.vehicleCode === veh.code))
+    const vehCodeUpper = veh?.code?.trim().toUpperCase();
+    const logsForVeh = normalizedFuelLogs
+      .filter((l) => {
+        const matchId = l.vehicleId === targetVehId;
+        const matchCode =
+          Boolean(vehCodeUpper) &&
+          (l.vehicleCode || '').trim().toUpperCase() === vehCodeUpper;
+        return (matchId || matchCode) && l.odometer > 0;
+      })
       .sort((a, b) => b.odometer - a.odometer);
-    if (logsForVeh.length > 0) {
-      return logsForVeh[0].odometer;
+
+    if (logsForVeh.length === 0) return null;
+
+    if (targetOdometer && targetOdometer > 0) {
+      const priorLog = logsForVeh.find((l) => l.odometer < targetOdometer);
+      return priorLog ? priorLog.odometer : null;
     }
-    return veh?.currentOdometer || null;
+
+    return logsForVeh[0].odometer;
   };
 
-  const previousOdometer = getPreviousOdometerForVehicle(vehicleId);
+  const latestFuelOdometerForVehicle = getPreviousOdometerForVehicle(vehicleId);
+  const previousOdometer = getPreviousOdometerForVehicle(
+    vehicleId,
+    odometer > 0 ? odometer : undefined
+  );
+  const isBackdatedBaseline =
+    previousOdometer === null &&
+    latestFuelOdometerForVehicle !== null &&
+    odometer > 0 &&
+    odometer < latestFuelOdometerForVehicle;
+  const isDuplicateOdometer =
+    latestFuelOdometerForVehicle !== null &&
+    odometer > 0 &&
+    normalizedFuelLogs.some((l) => {
+      const veh = vehicles.find((v) => v.id === vehicleId);
+      const sameVeh =
+        l.vehicleId === vehicleId ||
+        (veh && (l.vehicleCode || '').trim().toUpperCase() === veh.code.trim().toUpperCase());
+      return sameVeh && l.odometer === odometer;
+    });
+
   const calculatedDistanceDriven =
-    previousOdometer !== null && odometer > previousOdometer
-      ? odometer - previousOdometer
+    previousOdometer !== null && odometer > previousOdometer && !isDuplicateOdometer
+      ? Number((odometer - previousOdometer).toFixed(2))
       : null;
   const calculatedKmPerLiter =
     calculatedDistanceDriven !== null && liters > 0
       ? Number((calculatedDistanceDriven / liters).toFixed(2))
       : null;
 
-  // Filtered Fuel Logs
+  // Filtered Fuel Logs (already sorted newest-first by recalculateFuelLogs)
   const selectedFilterVehicle = vehicles.find((v) => v.id === selectedVehicleFilter);
-  const filteredLogs = fuelLogs
-    .filter((log) => {
+  const filteredLogs = useMemo(() => {
+    const term = searchTerm.toLowerCase();
+    return normalizedFuelLogs.filter((log) => {
       const matchVehicle =
         selectedVehicleFilter === 'all' ||
         log.vehicleId === selectedVehicleFilter ||
-        (selectedFilterVehicle && log.vehicleCode === selectedFilterVehicle.code);
-      const term = searchTerm.toLowerCase();
+        (selectedFilterVehicle &&
+          (log.vehicleCode || '').trim().toUpperCase() ===
+            selectedFilterVehicle.code.trim().toUpperCase());
       const matchSearch =
         !term ||
         log.vehicleCode.toLowerCase().includes(term) ||
@@ -126,25 +170,33 @@ export const FuelLogView: React.FC<FuelLogViewProps> = ({
         (log.gasStation && log.gasStation.toLowerCase().includes(term)) ||
         (log.driverName && log.driverName.toLowerCase().includes(term));
       return matchVehicle && matchSearch;
-    })
-    .sort((a, b) => b.createdAt - a.createdAt);
+    });
+  }, [normalizedFuelLogs, selectedVehicleFilter, selectedFilterVehicle, searchTerm]);
 
-  // Analytics KPI calculations
-  const totalLitersAll = filteredLogs.reduce((acc, curr) => acc + (curr.liters || 0), 0);
-  const totalCostAll = filteredLogs.reduce((acc, curr) => acc + (curr.totalCost || 0), 0);
-  const totalDistanceAll = filteredLogs.reduce((acc, curr) => acc + (curr.distanceDriven || 0), 0);
-  const avgKmPerLiter =
-    totalLitersAll > 0 && totalDistanceAll > 0
-      ? Number((totalDistanceAll / totalLitersAll).toFixed(2))
-      : 0;
+  // Analytics KPI calculations (distance-weighted average strictly across measured fill-up intervals)
+  const fuelSummary = useMemo(
+    () => computeFuelEfficiencySummary(filteredLogs),
+    [filteredLogs]
+  );
+  const {
+    totalLitersAll,
+    totalDistanceAll,
+    measuredLogsCount,
+    measuredLiters,
+    avgKmPerLiter,
+  } = fuelSummary;
 
   const handleOpenAddModal = () => {
     setFormError(null);
     const targetVehId = selectedVehicleFilter !== 'all' ? selectedVehicleFilter : vehicles[0]?.id || '';
-    const prevOdo = targetVehId ? getPreviousOdometerForVehicle(targetVehId) : null;
+    const latestFuelOdo = targetVehId ? getPreviousOdometerForVehicle(targetVehId) : null;
     const targetVeh = vehicles.find((v) => v.id === targetVehId) || vehicles[0];
+    const suggestedOdo =
+      targetVeh?.currentOdometer && (!latestFuelOdo || targetVeh.currentOdometer > latestFuelOdo)
+        ? targetVeh.currentOdometer
+        : latestFuelOdo || 0;
     setVehicleId(targetVehId);
-    setOdometer(prevOdo ? prevOdo + 400 : (targetVeh?.currentOdometer || 100000));
+    setOdometer(suggestedOdo);
     setLiters(50);
     setTotalCost(0);
     setDriverName(currentUser?.name || '');
@@ -152,16 +204,19 @@ export const FuelLogView: React.FC<FuelLogViewProps> = ({
     setReceiptPhoto('');
     setCustomStation('');
     setManualCode('BLS-01');
-    setManualPlate('1กข 4589 กทม.');
+    setManualPlate('กบ 327 ชุมพร');
     setModalOpen(true);
   };
 
   const handleVehicleChange = (newVehId: string) => {
     setVehicleId(newVehId);
-    const prevOdo = getPreviousOdometerForVehicle(newVehId);
-    if (prevOdo) {
-      setOdometer(prevOdo + 400);
-    }
+    const latestFuelOdo = getPreviousOdometerForVehicle(newVehId);
+    const targetVeh = vehicles.find((v) => v.id === newVehId);
+    const suggestedOdo =
+      targetVeh?.currentOdometer && (!latestFuelOdo || targetVeh.currentOdometer > latestFuelOdo)
+        ? targetVeh.currentOdometer
+        : latestFuelOdo || 0;
+    setOdometer(suggestedOdo);
   };
 
   const handleReceiptPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -219,9 +274,14 @@ export const FuelLogView: React.FC<FuelLogViewProps> = ({
       return;
     }
 
-    const prevOdo = targetVehicleId ? getPreviousOdometerForVehicle(targetVehicleId) : null;
+    const prevOdo = targetVehicleId
+      ? getPreviousOdometerForVehicle(targetVehicleId, Number(odometer))
+      : null;
 
-    const distance = prevOdo && odometer > prevOdo ? odometer - prevOdo : undefined;
+    const distance =
+      prevOdo !== null && Number(odometer) > prevOdo
+        ? Number((Number(odometer) - prevOdo).toFixed(2))
+        : undefined;
     const kmPerL = distance && liters > 0 ? Number((distance / liters).toFixed(2)) : undefined;
     const costPerKm = distance && distance > 0 && totalCost && totalCost > 0 ? Number((totalCost / distance).toFixed(2)) : undefined;
     const pricePerL = totalCost && totalCost > 0 && liters > 0 ? Number((totalCost / liters).toFixed(2)) : undefined;
@@ -358,7 +418,9 @@ export const FuelLogView: React.FC<FuelLogViewProps> = ({
             <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300">กม.</span>
           </div>
           <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">
-            คำนวณจากทุกครั้งที่เติมน้ำมัน
+            {measuredLogsCount > 0
+              ? `คำนวณจาก ${measuredLogsCount} รอบที่มีเลขไมล์อ้างอิง`
+              : 'ยังไม่มีรอบที่คำนวณระยะทางได้'}
           </p>
         </div>
 
@@ -376,7 +438,9 @@ export const FuelLogView: React.FC<FuelLogViewProps> = ({
             </span>
             <span className="text-xs font-bold text-sky-700 dark:text-sky-300">ลิตร</span>
           </div>
-          <p className="mt-1 text-[11px] text-sky-700 dark:text-sky-400">ปริมาณน้ำมันที่เติม</p>
+          <p className="mt-1 text-[11px] text-sky-700 dark:text-sky-400">
+            ปริมาณน้ำมันที่เติมทั้งหมด ({filteredLogs.length} ครั้ง)
+          </p>
         </div>
 
         {/* Avg Fuel Efficiency */}
@@ -389,11 +453,15 @@ export const FuelLogView: React.FC<FuelLogViewProps> = ({
           </div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="font-mono text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
-              {avgKmPerLiter > 0 ? avgKmPerLiter : '-'}
+              {avgKmPerLiter > 0 ? avgKmPerLiter.toFixed(2) : '-'}
             </span>
             <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300">กม./ลิตร</span>
           </div>
-          <p className="mt-1 text-[11px] text-indigo-700 dark:text-indigo-400">ประสิทธิภาพการประหยัดน้ำมัน</p>
+          <p className="mt-1 text-[11px] text-indigo-700 dark:text-indigo-400">
+            {measuredLogsCount > 0
+              ? `เฉลี่ย ${measuredLogsCount} รอบที่วัดระยะได้ (${totalDistanceAll.toLocaleString()} กม. / ${measuredLiters.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ลิตร)`
+              : 'รอการเติมครั้งถัดไปเพื่อคำนวณ'}
+          </p>
         </div>
       </div>
 
@@ -498,7 +566,7 @@ export const FuelLogView: React.FC<FuelLogViewProps> = ({
                       {log.kmPerLiter ? (
                         <div>
                           <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 text-xs font-bold text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
-                            {log.kmPerLiter} กม./ลิตร
+                            {log.kmPerLiter.toFixed(2)} กม./ลิตร
                           </span>
                         </div>
                       ) : (
@@ -657,7 +725,7 @@ export const FuelLogView: React.FC<FuelLogViewProps> = ({
                         type="text"
                         value={manualPlate}
                         onChange={(e) => setManualPlate(e.target.value)}
-                        placeholder="เช่น 1กข 4589 กทม."
+                        placeholder="เช่น กบ 327 ชุมพร"
                         className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                       />
                     </div>
@@ -706,17 +774,35 @@ export const FuelLogView: React.FC<FuelLogViewProps> = ({
 
                 {/* Calculation summary callout */}
                 <div className="mt-2 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs dark:border-emerald-900 dark:bg-emerald-950/40">
-                  <div className="flex items-center justify-between text-emerald-900 dark:text-emerald-200 font-semibold mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-emerald-900 dark:text-emerald-200 font-semibold mb-1">
                     <span className="flex items-center gap-1.5">
                       <Sparkles className="h-4 w-4 text-emerald-600" />
                       <span>สรุปการใช้น้ำมันรอบนี้:</span>
                     </span>
-                    {previousOdometer !== null && (
+                    {previousOdometer !== null ? (
                       <span className="text-[11px] text-emerald-700 dark:text-emerald-300">
-                        เลขไมล์ครั้งก่อน: {previousOdometer.toLocaleString()} กม.
+                        เลขไมล์เติมครั้งก่อน: {previousOdometer.toLocaleString()} กม.
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-amber-700 dark:text-amber-300">
+                        {isBackdatedBaseline
+                          ? 'บันทึกย้อนหลัง (ตั้งต้นเลขไมล์ใหม่)'
+                          : 'การเติมครั้งแรก (ตั้งต้นเลขไมล์อ้างอิง)'}
                       </span>
                     )}
                   </div>
+
+                  {isDuplicateOdometer && (
+                    <p className="mb-2 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                      เลขไมล์นี้ซ้ำกับประวัติเดิม กรุณาตรวจสอบเลขไมล์หน้าปัดรถอีกครั้ง
+                    </p>
+                  )}
+
+                  {isBackdatedBaseline && (
+                    <p className="mb-2 text-[11px] text-slate-600 dark:text-slate-300">
+                      หลังบันทึก ระบบจะคำนวณระยะทางและอัตราสิ้นเปลืองของรอบถัดไปให้อัตโนมัติ
+                    </p>
+                  )}
 
                   <div className="flex items-center gap-2 mt-2">
                     <div className="flex-1 rounded-xl bg-white p-2 text-center border border-emerald-100 shadow-2xs dark:bg-slate-900 dark:border-emerald-900/60">
@@ -735,10 +821,9 @@ export const FuelLogView: React.FC<FuelLogViewProps> = ({
                         อัตราสิ้นเปลือง
                       </span>
                       <span className="font-mono text-base font-bold text-indigo-700 dark:text-indigo-300">
-                        {calculatedKmPerLiter !== null ? `${calculatedKmPerLiter} กม./ลิตร` : '-'}
+                        {calculatedKmPerLiter !== null ? `${calculatedKmPerLiter.toFixed(2)} กม./ลิตร` : '-'}
                       </span>
                     </div>
-
                   </div>
                 </div>
               </div>

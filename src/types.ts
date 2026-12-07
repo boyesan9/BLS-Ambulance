@@ -274,6 +274,13 @@ export interface EquipmentRequisitionRecord {
   googleSheetsSyncStatus?: 'synced' | 'pending' | 'failed' | 'not_connected';
 }
 
+export interface PrintRecordMeta {
+  printed: boolean;
+  printedAt: string;
+  printedBy?: string;
+  printCount: number;
+}
+
 // Master Cloud Database Snapshot for Google Drive Persistence
 export interface MasterDatabasePayload {
   inspections: InspectionRecord[];
@@ -283,6 +290,7 @@ export interface MasterDatabasePayload {
   fuelLogs: FuelLogRecord[];
   equipmentInspections?: EquipmentInspectionRecord[];
   equipmentRequisitions?: EquipmentRequisitionRecord[];
+  printedRecords?: Record<string, PrintRecordMeta>;
   spreadsheetId?: string;
   spreadsheetUrl?: string;
   lastSyncedAt: string;

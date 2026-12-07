@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { InspectionRecord } from '../types';
+import { InspectionRecord, PrintRecordMeta } from '../types';
 import {
   X,
   Printer,
@@ -69,6 +69,8 @@ const ResilientInspectionImage: React.FC<{
 
 interface InspectionDetailModalProps {
   record: InspectionRecord | null;
+  printMeta?: PrintRecordMeta;
+  onMarkPrinted?: (recordId: string) => void;
   onClose: () => void;
   onSyncGSheets?: (record: InspectionRecord) => Promise<void>;
   isSyncing?: boolean;
@@ -78,6 +80,8 @@ interface InspectionDetailModalProps {
 
 export const InspectionDetailModal: React.FC<InspectionDetailModalProps> = ({
   record,
+  printMeta,
+  onMarkPrinted,
   onClose,
   onSyncGSheets,
   isSyncing = false,
@@ -135,7 +139,7 @@ export const InspectionDetailModal: React.FC<InspectionDetailModalProps> = ({
           {/* Header */}
           <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
             <div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <span className="font-mono text-base font-bold text-sky-600 dark:text-sky-400">
                   {record.vehicleCode}
                 </span>
@@ -144,9 +148,20 @@ export const InspectionDetailModal: React.FC<InspectionDetailModalProps> = ({
                   ทะเบียน {record.plateNumber}
                 </h3>
                 {getStatusBadge(record.overallStatus)}
+                {printMeta?.printed && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    title={`พิมพ์ล่าสุดเมื่อ ${printMeta.printedAt}${printMeta.printedBy ? ` โดย ${printMeta.printedBy}` : ''} (${printMeta.printCount} ครั้ง)`}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> พิมพ์แล้ว
+                  </span>
+                )}
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 รหัสบันทึก: {record.id} · ตรวจเมื่อ {record.uploadTimestamp}
+                {printMeta?.printed && printMeta.printedAt
+                  ? ` · พิมพ์ล่าสุด ${printMeta.printedAt}`
+                  : ''}
               </p>
             </div>
 
@@ -154,9 +169,14 @@ export const InspectionDetailModal: React.FC<InspectionDetailModalProps> = ({
               <button
                 type="button"
                 onClick={() => setShowPrintReport(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                  printMeta?.printed
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : 'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300'
+                }`}
               >
-                <Printer className="h-3.5 w-3.5" /> พิมพ์รายงาน
+                <Printer className="h-3.5 w-3.5" />{' '}
+                {printMeta?.printed ? 'พิมพ์แล้ว (พิมพ์ซ้ำ)' : 'พิมพ์รายงาน'}
               </button>
 
               {isAdmin && onDeleteRecord && (
@@ -579,7 +599,12 @@ export const InspectionDetailModal: React.FC<InspectionDetailModalProps> = ({
 
       {/* Printable Report Modal */}
       {showPrintReport && (
-        <PrintReportView record={record} onClose={() => setShowPrintReport(false)} />
+        <PrintReportView
+          record={record}
+          printMeta={printMeta}
+          onMarkPrinted={onMarkPrinted}
+          onClose={() => setShowPrintReport(false)}
+        />
       )}
 
       {/* Delete Record Confirmation */}

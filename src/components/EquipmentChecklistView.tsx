@@ -5,6 +5,7 @@ import {
   EquipmentConditionStatus,
   EquipmentInspectionRecord,
   EquipmentTeamType,
+  PrintRecordMeta,
   UserProfile,
 } from '../types';
 import {
@@ -50,6 +51,8 @@ interface EquipmentChecklistViewProps {
   isSubmitting?: boolean;
   onRefreshCloud?: () => void | Promise<void>;
   isSyncing?: boolean;
+  printedRecords?: Record<string, PrintRecordMeta>;
+  onMarkPrinted?: (recordIds: string[], targetLabel?: string) => void;
 }
 
 export const EquipmentChecklistView: React.FC<EquipmentChecklistViewProps> = ({
@@ -61,6 +64,8 @@ export const EquipmentChecklistView: React.FC<EquipmentChecklistViewProps> = ({
   isSubmitting = false,
   onRefreshCloud,
   isSyncing = false,
+  printedRecords = {},
+  onMarkPrinted,
 }) => {
   const isExecutive = currentUser.role === 'executive';
   const defaultDate = useMemo(() => getDefaultThaiDateParts(), []);
@@ -578,6 +583,10 @@ export const EquipmentChecklistView: React.FC<EquipmentChecklistViewProps> = ({
 
   const handlePrintHistoryMatrix = (targetRecords: EquipmentInspectionRecord[]) => {
     if (!targetRecords.length) return;
+    onMarkPrinted?.(
+      targetRecords.map((r) => r.id),
+      `รายงานสรุปประวัติจำนวนอุปกรณ์ (${targetRecords.length} วัน)`
+    );
     const previousTitle = document.title;
     try {
       const htmlContent = buildHistoryMatrixPrintHtml(targetRecords);
@@ -1009,6 +1018,7 @@ export const EquipmentChecklistView: React.FC<EquipmentChecklistViewProps> = ({
   };
 
   const handlePrintViaIframe = (rec: EquipmentInspectionRecord) => {
+    onMarkPrinted?.([rec.id], `${rec.teamLabel} · วันที่ ${rec.inspectDateFormatted}`);
     const previousTitle = document.title;
     try {
       setPrintStatus('กำลังจัดรูปแบบเอกสาร A4 และโหลดฟอนต์ราชการ...');
@@ -1060,6 +1070,7 @@ export const EquipmentChecklistView: React.FC<EquipmentChecklistViewProps> = ({
   };
 
   const handleOpenStandaloneTab = (rec: EquipmentInspectionRecord) => {
+    onMarkPrinted?.([rec.id], `${rec.teamLabel} · วันที่ ${rec.inspectDateFormatted}`);
     try {
       const htmlContent = buildOfficialFormHtml(rec, true);
       const win = window.open('', '_blank');
@@ -1791,6 +1802,15 @@ export const EquipmentChecklistView: React.FC<EquipmentChecklistViewProps> = ({
                                 {rec.vehicleCode}
                               </span>
                             )}
+                            {printedRecords[rec.id]?.printed && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-lg bg-teal-50 border border-teal-200 px-2 py-0.5 text-[10px] font-bold text-teal-700 dark:bg-teal-950/50 dark:border-teal-800 dark:text-teal-300"
+                                title={`พิมพ์แล้วเมื่อ ${printedRecords[rec.id].printedAt}${printedRecords[rec.id].printedBy ? ` โดย ${printedRecords[rec.id].printedBy}` : ''} (${printedRecords[rec.id].printCount} ครั้ง)`}
+                              >
+                                <CheckCircle2 className="h-3 w-3" />
+                                <span>พิมพ์แล้ว</span>
+                              </span>
+                            )}
                           </div>
                           <h3 className="mt-1.5 text-sm font-extrabold text-slate-900 dark:text-white">
                             ประจำวันที่ {rec.inspectDateFormatted}
@@ -1884,10 +1904,23 @@ export const EquipmentChecklistView: React.FC<EquipmentChecklistViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setPrintRecord(rec)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-500"
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold text-white ${
+                          printedRecords[rec.id]?.printed
+                            ? 'bg-emerald-600 hover:bg-emerald-500'
+                            : 'bg-sky-600 hover:bg-sky-500'
+                        }`}
+                        title={
+                          printedRecords[rec.id]?.printed
+                            ? `พิมพ์แล้วเมื่อ ${printedRecords[rec.id].printedAt} · คลิกเพื่อพิมพ์ซ้ำ`
+                            : 'เปิดดูและพิมพ์แบบฟอร์ม A4'
+                        }
                       >
-                        <Printer className="h-3.5 w-3.5" />
-                        <span>เรียกรายงาน A4</span>
+                        {printedRecords[rec.id]?.printed ? (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        ) : (
+                          <Printer className="h-3.5 w-3.5" />
+                        )}
+                        <span>{printedRecords[rec.id]?.printed ? 'พิมพ์แล้ว · A4' : 'เรียกรายงาน A4'}</span>
                       </button>
 
                       {currentUser.role === 'admin' && (
@@ -2054,6 +2087,12 @@ export const EquipmentChecklistView: React.FC<EquipmentChecklistViewProps> = ({
                             <div className="mt-0.5 text-[10px] font-normal text-slate-300 truncate max-w-[96px] mx-auto">
                               {rec.inspectorName}
                             </div>
+                            {printedRecords[rec.id]?.printed && (
+                              <div className="mt-1 inline-flex items-center gap-0.5 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                                <CheckCircle2 className="h-2.5 w-2.5" />
+                                <span>พิมพ์แล้ว</span>
+                              </div>
+                            )}
                           </button>
                         </th>
                       ))}
@@ -2188,9 +2227,20 @@ export const EquipmentChecklistView: React.FC<EquipmentChecklistViewProps> = ({
           <div className="my-auto w-full max-w-4xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
               <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  รายละเอียดการตรวจความพร้อมอุปกรณ์ · {detailRecord.teamLabel}
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                    รายละเอียดการตรวจความพร้อมอุปกรณ์ · {detailRecord.teamLabel}
+                  </h3>
+                  {printedRecords[detailRecord.id]?.printed && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      title={`พิมพ์แล้วเมื่อ ${printedRecords[detailRecord.id].printedAt}`}
+                    >
+                      <CheckCircle2 className="h-3 w-3" />
+                      <span>พิมพ์แล้ว</span>
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-slate-500">
                   {detailRecord.organizationName} · ประจำวันที่ {detailRecord.inspectDateFormatted} · ผู้ตรวจ: {detailRecord.inspectorName}
                 </p>
@@ -2211,10 +2261,18 @@ export const EquipmentChecklistView: React.FC<EquipmentChecklistViewProps> = ({
                     setDetailRecord(null);
                     setPrintRecord(target);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-500"
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold text-white ${
+                    printedRecords[detailRecord.id]?.printed
+                      ? 'bg-emerald-600 hover:bg-emerald-500'
+                      : 'bg-sky-600 hover:bg-sky-500'
+                  }`}
                 >
                   <Printer className="h-3.5 w-3.5" />
-                  <span>พิมพ์แบบฟอร์ม A4</span>
+                  <span>
+                    {printedRecords[detailRecord.id]?.printed
+                      ? 'พิมพ์แล้ว (พิมพ์ซ้ำ A4)'
+                      : 'พิมพ์แบบฟอร์ม A4'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -2348,9 +2406,25 @@ export const EquipmentChecklistView: React.FC<EquipmentChecklistViewProps> = ({
                   <FileDown className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    พิมพ์ / บันทึกเป็น .PDF แบบฟอร์มตรวจความพร้อมอุปกรณ์ BLS ({printRecord.organizationName})
-                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      พิมพ์ / บันทึกเป็น .PDF แบบฟอร์มตรวจความพร้อมอุปกรณ์ BLS ({printRecord.organizationName})
+                    </h3>
+                    {printedRecords[printRecord.id]?.printed && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                        title={`พิมพ์แล้วเมื่อ ${printedRecords[printRecord.id].printedAt}${printedRecords[printRecord.id].printedBy ? ` โดย ${printedRecords[printRecord.id].printedBy}` : ''} (${printedRecords[printRecord.id].printCount} ครั้ง)`}
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        <span>พิมพ์แล้ว</span>
+                        {printedRecords[printRecord.id].printedAt && (
+                          <span className="font-normal opacity-80">
+                            · {printedRecords[printRecord.id].printedAt}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-500">
                     ประจำวันที่ {printRecord.inspectDateFormatted} · {printRecord.teamLabel} · เลือกปลายทางเป็น &ldquo;บันทึกเป็น PDF (Save as PDF)&rdquo; ขนาด A4
                   </p>
@@ -2364,11 +2438,19 @@ export const EquipmentChecklistView: React.FC<EquipmentChecklistViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handlePrintViaIframe(printRecord)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-sky-500 active:scale-95 transition-all"
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white shadow-sm active:scale-95 transition-all ${
+                    printedRecords[printRecord.id]?.printed
+                      ? 'bg-emerald-600 hover:bg-emerald-500'
+                      : 'bg-sky-600 hover:bg-sky-500'
+                  }`}
                   title="พิมพ์หรือบันทึกเป็นไฟล์ .PDF ขนาด A4 รูปแบบราชการ"
                 >
                   <Printer className="h-4 w-4" />
-                  <span>พิมพ์ / บันทึกเป็น .PDF</span>
+                  <span>
+                    {printedRecords[printRecord.id]?.printed
+                      ? 'พิมพ์อีกครั้ง / .PDF'
+                      : 'พิมพ์ / บันทึกเป็น .PDF'}
+                  </span>
                 </button>
                 <button
                   type="button"

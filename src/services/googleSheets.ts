@@ -18,7 +18,13 @@ import {
   createFreshEquipmentChecklist,
   getDefaultThaiDateParts,
 } from '../data/equipmentChecklist';
-import { generateSvgDamagePlaceholder, toDisplayableDriveImageUrl } from './storage';
+import {
+  generateSvgDamagePlaceholder,
+  toDisplayableDriveImageUrl,
+  normalizePlateNumber,
+  parseFuelDateTimestamp,
+  recalculateFuelLogs,
+} from './storage';
 import {
   callAppsScriptBridge,
   getActiveAppsScriptUrl,
@@ -1070,7 +1076,7 @@ export async function pullAllDataFromGoogleSheets(
         vehicles.push({
           id: r[9] || `veh-${r[0]}`,
           code: r[0],
-          plateNumber: r[1],
+          plateNumber: normalizePlateNumber(r[1]),
           brandModel: r[2] || 'Toyota Commuter BLS',
           year: r[3] || '2024',
           status,
@@ -1134,7 +1140,7 @@ export async function pullAllDataFromGoogleSheets(
       const r = rows[idx];
       if (r && r[0] && r[2]) {
         const vehCode = r[2].trim();
-        const plateNum = (r[3] || '').trim();
+        const plateNum = normalizePlateNumber((r[3] || '').trim());
         const matchedVeh = vehicles.find(
           (v) => v.code === vehCode || (plateNum && v.plateNumber === plateNum)
         );
@@ -1310,15 +1316,16 @@ export async function pullAllDataFromGoogleSheets(
         const driveUrl = r[9]?.startsWith('http') ? r[9] : undefined;
         const fallbackSvg = generateSvgDamagePlaceholder(r[3], r[5] || r[1]);
 
+        const normalizedDamagePlate = normalizePlateNumber((r[2] || '').trim());
         const matchedVeh = vehicles.find(
-          (v) => v.code === r[1].trim() || (r[2] && v.plateNumber === r[2].trim())
+          (v) => v.code === r[1].trim() || (normalizedDamagePlate && v.plateNumber === normalizedDamagePlate)
         );
 
         damageRecords.push({
           id: r[13] || `dmg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           vehicleId: matchedVeh?.id || `veh-${r[1].trim()}`,
           vehicleCode: r[1].trim(),
-          plateNumber: (r[2] || '').trim(),
+          plateNumber: normalizedDamagePlate,
           positionArea: r[3],
           severity,
           description: r[5] || '',
@@ -1340,42 +1347,61 @@ export async function pullAllDataFromGoogleSheets(
     }
   }
 
-  // 5. Pull Fuel Logs
-  const fuelRows = await fetchTabRows(FUEL_SHEET_TITLE, 'A2:R200');
-  const fuelLogs: FuelLogRecord[] = [];
+  // 5. Pull Fuel Logs (parse comma/unit-formatted numbers safely & recalculate odometer chain)
+  const parseSheetNumber = (val: unknown): number | undefined => {
+    if (typeof val === 'number') {
+      return Number.isFinite(val) ? val : undefined;
+    }
+    const cleaned = String(val ?? '').replace(/,/g, '').trim();
+    if (!cleaned || cleaned === '-') return undefined;
+    const match = cleaned.match(/[+-]?\d+(?:\.\d+)?/);
+    if (!match) return undefined;
+    const parsed = Number(match[0]);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  };
+
+  const fuelRows = await fetchTabRows(FUEL_SHEET_TITLE, 'A2:R500');
+  const rawFuelLogs: FuelLogRecord[] = [];
   if (fuelRows.length > 0) {
     const rows: string[][] = fuelRows;
-    for (const r of rows) {
+    for (let idx = 0; idx < rows.length; idx++) {
+      const r = rows[idx];
       if (r[0] && r[1]) {
+        const normalizedFuelPlate = normalizePlateNumber((r[2] || '').trim());
         const matchedVeh = vehicles.find(
-          (v) => v.code === r[1].trim() || (r[2] && v.plateNumber === r[2].trim())
+          (v) => v.code === r[1].trim() || (normalizedFuelPlate && v.plateNumber === normalizedFuelPlate)
         );
-        fuelLogs.push({
-          id: r[17] || `fuel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        const logId = (r[17] || '').trim() || `fuel-sheet-${idx + 1}`;
+        const idTsMatch = logId.match(/^fuel-(\d{10,})/);
+        const fallbackTs = idTsMatch ? Number(idTsMatch[1]) : Date.now() - idx * 1000;
+        const createdAt = parseFuelDateTimestamp(r[0], fallbackTs) || fallbackTs;
+        rawFuelLogs.push({
+          id: logId,
           vehicleId: matchedVeh?.id || `veh-${r[1].trim()}`,
           vehicleCode: r[1].trim(),
-          plateNumber: (r[2] || '').trim(),
+          plateNumber: normalizedFuelPlate,
           fuelDate: r[0],
-          odometer: Number(r[3]) || 0,
-          previousOdometer: Number(r[4]) || undefined,
-          distanceDriven: Number(String(r[5] || '').replace(/[^0-9.]/g, '')) || undefined,
-          liters: Number(r[6]) || 0,
-          totalCost: Number(r[7]) || 0,
-          pricePerLiter: Number(String(r[8] || '').replace(/[^0-9.]/g, '')) || undefined,
-          kmPerLiter: Number(String(r[9] || '').replace(/[^0-9.]/g, '')) || undefined,
-          costPerKm: Number(String(r[10] || '').replace(/[^0-9.]/g, '')) || undefined,
+          odometer: parseSheetNumber(r[3]) ?? 0,
+          previousOdometer: parseSheetNumber(r[4]),
+          distanceDriven: parseSheetNumber(r[5]),
+          liters: parseSheetNumber(r[6]) ?? 0,
+          totalCost: parseSheetNumber(r[7]) ?? 0,
+          pricePerLiter: parseSheetNumber(r[8]),
+          kmPerLiter: parseSheetNumber(r[9]),
+          costPerKm: parseSheetNumber(r[10]),
           fuelType: r[11] || 'ดีเซล B7',
           gasStation: r[12] || '',
           driverName: r[13] || 'เจ้าหน้าที่',
           receiptDriveUrl: r[14]?.startsWith('http') ? r[14] : undefined,
           driveFolderUrl: r[15]?.startsWith('http') ? r[15] : undefined,
-          notes: r[16] || '',
-          createdAt: Date.now(),
+          notes: r[16] && r[16] !== '-' ? r[16] : '',
+          createdAt,
           googleSheetsSyncStatus: 'synced',
         });
       }
     }
   }
+  const fuelLogs: FuelLogRecord[] = recalculateFuelLogs(rawFuelLogs);
 
   // 6. Pull Equipment Inspections (Tab 7 A:L + Tab 10 itemized history rows)
   const eqRows = await fetchTabRows(EQUIPMENT_SHEET_TITLE, 'A2:L500');
@@ -1403,7 +1429,7 @@ export async function pullAllDataFromGoogleSheets(
           : 'pending';
         const vehParts = (r[4] || '').split('/').map((s) => s.trim());
         const vehicleCode = vehParts[0] && vehParts[0] !== '-' ? vehParts[0] : undefined;
-        const plateNumber = vehParts[1] || undefined;
+        const plateNumber = vehParts[1] ? normalizePlateNumber(vehParts[1]) : undefined;
         const matchedVeh = vehicleCode
           ? vehicles.find((v) => v.code === vehicleCode || (plateNumber && v.plateNumber === plateNumber))
           : undefined;
@@ -1669,27 +1695,30 @@ export async function syncFuelLogsToSheet(
   logs: FuelLogRecord[],
   accessToken: string
 ): Promise<void> {
+  const recalculated = recalculateFuelLogs(logs);
   if (!accessToken && getActiveAppsScriptUrl()) {
     await callAppsScriptBridge('syncTab', {
       spreadsheetId,
       sheetTitle: FUEL_SHEET_TITLE,
       headers: FUEL_HEADERS,
-      rows: logs.map(formatFuelLogForSheet),
+      rows: recalculated.map(formatFuelLogForSheet),
     });
     return;
   }
 
   await ensureAllSpreadsheetTabs(spreadsheetId, accessToken);
-  const rows = logs.map(formatFuelLogForSheet);
+  const rows = recalculated.map(formatFuelLogForSheet);
 
   const padded = [...rows];
-  while (padded.length < 50) {
+  const minRows = Math.max(50, rows.length);
+  while (padded.length < minRows) {
     padded.push(new Array(FUEL_HEADERS.length).fill(''));
   }
 
+  const endRow = padded.length + 1;
   const putUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
     FUEL_SHEET_TITLE
-  )}!A2:R52?valueInputOption=USER_ENTERED`;
+  )}!A2:R${endRow}?valueInputOption=USER_ENTERED`;
 
   const response = await fetch(putUrl, {
     method: 'PUT',
@@ -1972,7 +2001,7 @@ export function parseEquipmentSheetRows(
 
       const vehParts = (r[3] || '').split('/').map((s) => s.trim());
       const vehicleCode = vehParts[0] && vehParts[0] !== '-' ? vehParts[0] : undefined;
-      const plateNumber = vehParts[1] || undefined;
+      const plateNumber = vehParts[1] ? normalizePlateNumber(vehParts[1]) : undefined;
       const matchedVeh = vehicleCode
         ? vehicles.find((v) => v.code === vehicleCode || (plateNumber && v.plateNumber === plateNumber))
         : undefined;

@@ -10,6 +10,7 @@ import {
   UserStatus,
   VehicleDamageItem,
   VehicleStatus,
+  PrintRecordMeta,
 } from '../types';
 import {
   CheckCircle2,
@@ -51,6 +52,8 @@ import {
   generateSvgCarPlaceholder,
   getDriveImageFallbackUrls,
   toDisplayableDriveImageUrl,
+  recalculateFuelLogs,
+  computeFuelEfficiencySummary,
 } from '../services/storage';
 
 interface AdminDashboardProps {
@@ -79,6 +82,7 @@ interface AdminDashboardProps {
   equipmentRequisitions?: EquipmentRequisitionRecord[];
   damageRecords?: VehicleDamageItem[];
   fuelLogs?: FuelLogRecord[];
+  printedRecords?: Record<string, PrintRecordMeta>;
   onNavigateView?: (
     view: 'form' | 'equipment' | 'requisition' | 'dashboard' | 'damage' | 'fuel'
   ) => void;
@@ -110,6 +114,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   equipmentRequisitions = [],
   damageRecords = [],
   fuelLogs = [],
+  printedRecords = {},
   onNavigateView,
 }) => {
   const isAdmin = currentUser.role === 'admin';
@@ -128,6 +133,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterShift, setFilterShift] = useState<string>('all');
+  const [filterPrinted, setFilterPrinted] = useState<'all' | 'printed' | 'unprinted'>('all');
   const [photoFilterVehicle, setPhotoFilterVehicle] = useState<string>('all');
   const [photoSearchDate, setPhotoSearchDate] = useState('');
   const [staffSearchTerm, setStaffSearchTerm] = useState('');
@@ -169,13 +175,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const damageUnresolvedCount = damageRecords.filter((d) => !d.resolved).length;
   const damageResolvedCount = damageRecords.filter((d) => d.resolved).length;
 
-  const totalFuelDistance = fuelLogs.reduce((sum, l) => sum + (l.distanceDriven || 0), 0);
-  const totalFuelLiters = fuelLogs.reduce((sum, l) => sum + (l.liters || 0), 0);
-  const totalFuelCost = fuelLogs.reduce((sum, l) => sum + (l.totalCost || 0), 0);
+  const recalculatedFuelLogs = React.useMemo(
+    () => recalculateFuelLogs(fuelLogs),
+    [fuelLogs]
+  );
+  const fuelSummary = React.useMemo(
+    () => computeFuelEfficiencySummary(recalculatedFuelLogs),
+    [recalculatedFuelLogs]
+  );
+  const totalFuelDistance = fuelSummary.totalDistanceAll;
+  const totalFuelCost = fuelSummary.totalCostAll;
   const avgFuelKmPerL =
-    totalFuelDistance > 0 && totalFuelLiters > 0
-      ? (totalFuelDistance / totalFuelLiters).toFixed(2)
-      : '-';
+    fuelSummary.avgKmPerLiter > 0 ? fuelSummary.avgKmPerLiter.toFixed(2) : '-';
 
   // Inspections in last 24h
   const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
@@ -195,7 +206,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const matchesShift =
       filterShift === 'all' || rec.shift === filterShift;
 
-    return matchesSearch && matchesStatus && matchesShift;
+    const isRecPrinted = Boolean(printedRecords[rec.id]?.printed);
+    const matchesPrinted =
+      filterPrinted === 'all' ||
+      (filterPrinted === 'printed' && isRecPrinted) ||
+      (filterPrinted === 'unprinted' && !isRecPrinted);
+
+    return matchesSearch && matchesStatus && matchesShift && matchesPrinted;
   });
 
   // Filtered Staff (deduplicated by id to guarantee unique keys)
@@ -667,9 +684,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
 
-                {fuelLogs[0] && (
+                {recalculatedFuelLogs[0] && (
                   <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    ล่าสุด: {fuelLogs[0].vehicleCode} · {fuelLogs[0].liters} ลิตร ({fuelLogs[0].fuelDate})
+                    ล่าสุด: {recalculatedFuelLogs[0].vehicleCode} · {recalculatedFuelLogs[0].liters} ลิตร ({recalculatedFuelLogs[0].fuelDate})
                   </p>
                 )}
               </div>
@@ -720,13 +737,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               {inspections.length > 0 ? (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 mt-1">
-                  {inspections.slice(0, 6).map((rec) => (
+                  {inspections.slice(0, 6).map((rec) => {
+                    const printMeta = printedRecords[rec.id];
+                    return (
                     <div
                       key={rec.id}
                       className="flex flex-wrap items-center justify-between gap-2 py-2.5"
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-xs font-bold text-sky-600 dark:text-sky-400">
                             {rec.vehicleCode}
                           </span>
@@ -748,6 +767,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               ส่งซ่อม
                             </span>
                           )}
+                          {printMeta?.printed && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold bg-teal-50 text-teal-700 border border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800"
+                              title={`พิมพ์แล้วเมื่อ ${printMeta.printedAt}${printMeta.printedBy ? ` โดย ${printMeta.printedBy}` : ''} (${printMeta.printCount} ครั้ง)`}
+                            >
+                              <CheckCircle2 className="h-2.5 w-2.5" />
+                              พิมพ์แล้ว
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] text-slate-400 mt-0.5">
                           {rec.uploadTimestamp} · ผู้ตรวจ: {rec.inspectorName} · ไมล์{' '}
@@ -760,10 +788,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <button
                             type="button"
                             onClick={() => onPrintInspection(rec)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold ${
+                              printMeta?.printed
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                : 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300'
+                            }`}
+                            title={
+                              printMeta?.printed
+                                ? `พิมพ์แล้วเมื่อ ${printMeta.printedAt} (คลิกเพื่อพิมพ์อีกครั้ง)`
+                                : 'พิมพ์ใบรายงานเป็น .PDF'
+                            }
                           >
                             <Printer className="h-3 w-3" />
-                            <span>.PDF</span>
+                            <span>{printMeta?.printed ? 'พิมพ์แล้ว' : '.PDF'}</span>
                           </button>
                         )}
                         <button
@@ -776,7 +813,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </button>
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               ) : (
                 <div className="py-10 text-center text-xs text-slate-400">
@@ -911,6 +949,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <option value="morning">เวรเช้า</option>
                 <option value="afternoon">เวรบ่าย</option>
                 <option value="night">เวรดึก</option>
+              </select>
+
+              <select
+                value={filterPrinted}
+                onChange={(e) =>
+                  setFilterPrinted(e.target.value as 'all' | 'printed' | 'unprinted')
+                }
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                title="กรองตามสถานะการพิมพ์"
+              >
+                <option value="all">การพิมพ์: ทั้งหมด</option>
+                <option value="printed">พิมพ์แล้ว</option>
+                <option value="unprinted">ยังไม่พิมพ์</option>
               </select>
 
               <button
@@ -1107,17 +1158,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                           <td className="px-4 py-3.5 text-right">
                             <div className="flex items-center justify-end gap-1.5">
-                              {onPrintInspection && (
-                                <button
-                                  type="button"
-                                  onClick={() => onPrintInspection(rec)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-2 py-1 text-xs font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300 shadow-sm"
-                                  title="พิมพ์ใบรายงานผลการตรวจสภาพรถ"
-                                >
-                                  <Printer className="h-3 w-3" />
-                                  <span>พิมพ์</span>
-                                </button>
-                              )}
+                              {onPrintInspection && (() => {
+                                const printMeta = printedRecords[rec.id];
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => onPrintInspection(rec)}
+                                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold shadow-sm ${
+                                      printMeta?.printed
+                                        ? 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                        : 'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300'
+                                    }`}
+                                    title={
+                                      printMeta?.printed
+                                        ? `พิมพ์แล้วเมื่อ ${printMeta.printedAt}${printMeta.printedBy ? ` โดย ${printMeta.printedBy}` : ''} (${printMeta.printCount} ครั้ง) · คลิกเพื่อพิมพ์อีกครั้ง`
+                                        : 'พิมพ์ใบรายงานผลการตรวจสภาพรถ'
+                                    }
+                                  >
+                                    {printMeta?.printed ? (
+                                      <CheckCircle2 className="h-3 w-3" />
+                                    ) : (
+                                      <Printer className="h-3 w-3" />
+                                    )}
+                                    <span>{printMeta?.printed ? 'พิมพ์แล้ว' : 'พิมพ์'}</span>
+                                  </button>
+                                );
+                              })()}
 
                               <button
                                 type="button"
