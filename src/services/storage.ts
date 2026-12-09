@@ -136,7 +136,7 @@ export function getStoredStaff(): UserProfile[] {
     if (!Array.isArray(parsed)) return [];
     const clean = deduplicateStaff(parsed);
     if (clean.length !== parsed.length) {
-      localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(clean));
+      safeLocalStorageSetItem(STAFF_STORAGE_KEY, JSON.stringify(clean));
     }
     return clean;
   } catch (e) {
@@ -148,7 +148,7 @@ export function getStoredStaff(): UserProfile[] {
 export function saveStaff(staffList: UserProfile[]) {
   try {
     const clean = deduplicateStaff(staffList);
-    localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(clean));
+    safeLocalStorageSetItem(STAFF_STORAGE_KEY, JSON.stringify(clean));
   } catch (e) {
     console.error('Error saving staff to localStorage', e);
   }
@@ -173,7 +173,8 @@ export function getStoredVehicles(): AmbulanceVehicle[] {
         plateNumber: normalizePlateNumber(v.plateNumber),
       }));
     if (realVehicles.length !== parsed.length || JSON.stringify(realVehicles) !== data) {
-      localStorage.setItem(VEHICLES_STORAGE_KEY, JSON.stringify(realVehicles));
+      const compactVehicles = realVehicles.map((v) => compactVehicleForLocalStorage(v, false));
+      safeLocalStorageSetItem(VEHICLES_STORAGE_KEY, JSON.stringify(compactVehicles));
     }
     return realVehicles;
   } catch (e) {
@@ -184,11 +185,19 @@ export function getStoredVehicles(): AmbulanceVehicle[] {
 
 export function saveVehicles(vehicles: AmbulanceVehicle[]) {
   try {
-    const normalized = vehicles.map((v) => ({
-      ...v,
-      plateNumber: normalizePlateNumber(v.plateNumber),
-    }));
-    localStorage.setItem(VEHICLES_STORAGE_KEY, JSON.stringify(normalized));
+    const normalized = vehicles.map((v) =>
+      compactVehicleForLocalStorage(
+        {
+          ...v,
+          plateNumber: normalizePlateNumber(v.plateNumber),
+        },
+        false
+      )
+    );
+    if (!safeLocalStorageSetItem(VEHICLES_STORAGE_KEY, JSON.stringify(normalized))) {
+      const stripped = normalized.map((v) => compactVehicleForLocalStorage(v, true));
+      safeLocalStorageSetItem(VEHICLES_STORAGE_KEY, JSON.stringify(stripped));
+    }
   } catch (e) {
     console.error('Error saving vehicles to localStorage', e);
   }
@@ -199,89 +208,262 @@ import {
   idbGetAllInspections,
   idbDeleteInspection,
   idbClearAllInspections,
+  idbReplaceAllInspections,
 } from './indexedDb';
 
-export function safelyPersistInspections(records: InspectionRecord[]) {
+const MAX_LOCALSTORAGE_INLINE_DATA_URL_LEN = 2000;
+const MAX_INSPECTIONS_LOCALSTORAGE_CHARS = 1_200_000;
+
+// In-memory lossless cache of full inspection records (including inline base64 photos & PDFs)
+// so localStorage never has to store multi-megabyte data URIs while IndexedDB persists full records.
+let memoryInspectionsCache: InspectionRecord[] | null = null;
+
+function isLargeInlineDataUrl(value?: string): boolean {
+  return Boolean(
+    value && value.startsWith('data:') && value.length > MAX_LOCALSTORAGE_INLINE_DATA_URL_LEN
+  );
+}
+
+function compactVehicleForLocalStorage(
+  v: AmbulanceVehicle,
+  forceStripInline = false
+): AmbulanceVehicle {
+  if (isLargeInlineDataUrl(v.imageUrl) && (v.drivePhotoUrl || forceStripInline)) {
+    return {
+      ...v,
+      imageUrl: toDisplayableDriveImageUrl(undefined, v.drivePhotoUrl) || v.drivePhotoUrl || '',
+    };
+  }
+  return v;
+}
+
+function compactDamageForLocalStorage(
+  d: VehicleDamageItem,
+  forceStripInline = false
+): VehicleDamageItem {
+  let changed = false;
+  let nextPhotoUrl = d.photoUrl;
+  if (isLargeInlineDataUrl(d.photoUrl)) {
+    if (d.drivePhotoUrl) {
+      nextPhotoUrl = toDisplayableDriveImageUrl(undefined, d.drivePhotoUrl) || d.drivePhotoUrl;
+      changed = true;
+    } else if (forceStripInline) {
+      nextPhotoUrl = '';
+      changed = true;
+    }
+  }
+
+  let nextAdditional = d.additionalPhotos;
+  if (Array.isArray(d.additionalPhotos) && d.additionalPhotos.length > 0) {
+    let addChanged = false;
+    const mapped = d.additionalPhotos
+      .map((photo, idx) => {
+        if (!isLargeInlineDataUrl(photo)) return photo;
+        const driveUrl = d.driveAdditionalPhotoUrls?.[idx];
+        if (driveUrl) {
+          addChanged = true;
+          return toDisplayableDriveImageUrl(undefined, driveUrl) || driveUrl;
+        }
+        if (forceStripInline) {
+          addChanged = true;
+          return '';
+        }
+        return photo;
+      })
+      .filter((p) => Boolean(p));
+    if (addChanged) {
+      nextAdditional = mapped;
+      changed = true;
+    }
+  }
+
+  return changed
+    ? { ...d, photoUrl: nextPhotoUrl, additionalPhotos: nextAdditional }
+    : d;
+}
+
+function compactFuelLogForLocalStorage(
+  f: FuelLogRecord,
+  forceStripInline = false
+): FuelLogRecord {
+  if (isLargeInlineDataUrl(f.receiptPhotoUrl) && (f.receiptDriveUrl || forceStripInline)) {
+    return {
+      ...f,
+      receiptPhotoUrl:
+        toDisplayableDriveImageUrl(undefined, f.receiptDriveUrl) || f.receiptDriveUrl || '',
+    };
+  }
+  return f;
+}
+
+function compactInspectionForLocalStorage(
+  r: InspectionRecord,
+  stripChecklist = false
+): InspectionRecord {
+  const resolveSide = (photoVal?: string, driveUrl?: string) => {
+    if (!photoVal) return toDisplayableDriveImageUrl(undefined, driveUrl) || driveUrl || '';
+    if (isLargeInlineDataUrl(photoVal)) {
+      return toDisplayableDriveImageUrl(undefined, driveUrl) || driveUrl || '';
+    }
+    return photoVal;
+  };
+
+  return {
+    ...r,
+    vehicleChecklist: stripChecklist ? [] : r.vehicleChecklist,
+    photos: {
+      front: resolveSide(r.photos?.front, r.driveLinks?.frontPhotoUrl),
+      rear: resolveSide(r.photos?.rear, r.driveLinks?.rearPhotoUrl),
+      left: resolveSide(r.photos?.left, r.driveLinks?.leftPhotoUrl),
+      right: resolveSide(r.photos?.right, r.driveLinks?.rightPhotoUrl),
+    },
+    damageItems: Array.isArray(r.damageItems)
+      ? r.damageItems.map((d) => compactDamageForLocalStorage(d, true))
+      : undefined,
+    documentAttachment: r.documentAttachment
+      ? {
+          name: r.documentAttachment.name,
+          type: r.documentAttachment.type,
+          dataUrl: isLargeInlineDataUrl(r.documentAttachment.dataUrl)
+            ? r.driveLinks?.documentUrl || ''
+            : r.documentAttachment.dataUrl || r.driveLinks?.documentUrl || '',
+        }
+      : undefined,
+  };
+}
+
+/**
+ * Reclaims browser localStorage space by compacting large inline base64 images
+ * stored in media-heavy keys (vehicles, damages, fuel logs, inspections).
+ */
+function reclaimLocalStorageSpace(forceStripInline = false) {
   try {
-    localStorage.setItem(INSPECTIONS_STORAGE_KEY, JSON.stringify(records));
-  } catch (quotaErr) {
-    console.warn('LocalStorage quota warning, compressing storage payload...', quotaErr);
+    const rawVehicles = localStorage.getItem(VEHICLES_STORAGE_KEY);
+    if (rawVehicles && rawVehicles.length > 50_000) {
+      const parsed = JSON.parse(rawVehicles);
+      if (Array.isArray(parsed)) {
+        const compact = parsed.map((v) => compactVehicleForLocalStorage(v, forceStripInline));
+        localStorage.setItem(VEHICLES_STORAGE_KEY, JSON.stringify(compact));
+      }
+    }
+  } catch {
+    // ignore reclaim failure
+  }
+  try {
+    const rawDamages = localStorage.getItem(DAMAGE_RECORDS_KEY);
+    if (rawDamages && rawDamages.length > 50_000) {
+      const parsed = JSON.parse(rawDamages);
+      if (Array.isArray(parsed)) {
+        const compact = parsed.map((d) => compactDamageForLocalStorage(d, forceStripInline));
+        localStorage.setItem(DAMAGE_RECORDS_KEY, JSON.stringify(compact));
+      }
+    }
+  } catch {
+    // ignore reclaim failure
+  }
+  try {
+    const rawInspections = localStorage.getItem(INSPECTIONS_STORAGE_KEY);
+    if (rawInspections && rawInspections.length > 100_000) {
+      const parsed = JSON.parse(rawInspections);
+      if (Array.isArray(parsed)) {
+        const compact = parsed
+          .slice(0, forceStripInline ? 10 : 50)
+          .map((r) => compactInspectionForLocalStorage(r, forceStripInline));
+        localStorage.setItem(INSPECTIONS_STORAGE_KEY, JSON.stringify(compact));
+      }
+    }
+  } catch {
     try {
-      // Keep full base64 data in IndexedDB, and in localStorage substitute Drive URLs for large inline images beyond the first record
-      const compacted = records.slice(0, 20).map((r, idx) => {
-        if (idx === 0) return r; // keep the newest one
-        const resolveCompactSide = (photoVal?: string, driveUrl?: string) => {
-          if (!photoVal || photoVal.length <= 4000) return photoVal || driveUrl || '';
-          return toDisplayableDriveImageUrl(undefined, driveUrl) || driveUrl || '';
-        };
-        return {
-          ...r,
-          photos: {
-            front: resolveCompactSide(r.photos?.front, r.driveLinks?.frontPhotoUrl),
-            rear: resolveCompactSide(r.photos?.rear, r.driveLinks?.rearPhotoUrl),
-            left: resolveCompactSide(r.photos?.left, r.driveLinks?.leftPhotoUrl),
-            right: resolveCompactSide(r.photos?.right, r.driveLinks?.rightPhotoUrl),
-          },
-          documentAttachment: r.documentAttachment
-            ? {
-                ...r.documentAttachment,
-                dataUrl:
-                  r.documentAttachment.dataUrl && r.documentAttachment.dataUrl.length <= 4000
-                    ? r.documentAttachment.dataUrl
-                    : r.driveLinks?.documentUrl || '',
-              }
-            : undefined,
-        };
-      });
-      localStorage.setItem(INSPECTIONS_STORAGE_KEY, JSON.stringify(compacted));
-    } catch (err2) {
-      console.warn('LocalStorage still full, storing metadata + Drive URLs only', err2);
+      localStorage.removeItem(INSPECTIONS_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    const rawFuel = localStorage.getItem(FUEL_LOGS_KEY);
+    if (rawFuel && rawFuel.length > 50_000) {
+      const parsed = JSON.parse(rawFuel);
+      if (Array.isArray(parsed)) {
+        const compact = parsed.map((f) => compactFuelLogForLocalStorage(f, forceStripInline));
+        localStorage.setItem(FUEL_LOGS_KEY, JSON.stringify(compact));
+      }
+    }
+  } catch {
+    // ignore reclaim failure
+  }
+}
+
+function safeLocalStorageSetItem(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    // First pass: compact already-uploaded inline images across other keys
+    reclaimLocalStorageSpace(false);
+    try {
+      localStorage.setItem(key, value);
+      return true;
+    } catch {
+      // Second pass: aggressively strip inline images across other keys if browser quota is tight
+      reclaimLocalStorageSpace(true);
       try {
-        const lightweight = records.slice(0, 12).map((r) => ({
-          ...r,
-          photos: {
-            front:
-              r.photos?.front && !r.photos.front.startsWith('data:')
-                ? r.photos.front
-                : toDisplayableDriveImageUrl(undefined, r.driveLinks?.frontPhotoUrl) ||
-                  r.driveLinks?.frontPhotoUrl ||
-                  '',
-            rear:
-              r.photos?.rear && !r.photos.rear.startsWith('data:')
-                ? r.photos.rear
-                : toDisplayableDriveImageUrl(undefined, r.driveLinks?.rearPhotoUrl) ||
-                  r.driveLinks?.rearPhotoUrl ||
-                  '',
-            left:
-              r.photos?.left && !r.photos.left.startsWith('data:')
-                ? r.photos.left
-                : toDisplayableDriveImageUrl(undefined, r.driveLinks?.leftPhotoUrl) ||
-                  r.driveLinks?.leftPhotoUrl ||
-                  '',
-            right:
-              r.photos?.right && !r.photos.right.startsWith('data:')
-                ? r.photos.right
-                : toDisplayableDriveImageUrl(undefined, r.driveLinks?.rightPhotoUrl) ||
-                  r.driveLinks?.rightPhotoUrl ||
-                  '',
-          },
-          documentAttachment: r.documentAttachment
-            ? {
-                name: r.documentAttachment.name,
-                type: r.documentAttachment.type,
-                dataUrl: r.driveLinks?.documentUrl || '',
-              }
-            : undefined,
-        }));
-        localStorage.setItem(INSPECTIONS_STORAGE_KEY, JSON.stringify(lightweight));
-      } catch (err3) {
-        console.error('LocalStorage quota fully exceeded, records remain safely saved in IndexedDB', err3);
+        localStorage.setItem(key, value);
+        return true;
+      } catch {
+        return false;
       }
     }
   }
 }
 
+export function safelyPersistInspections(records: InspectionRecord[]) {
+  // Always strip large inline base64 images/PDFs before writing to localStorage;
+  // full lossless records are preserved in IndexedDB and in-memory cache.
+  const fullCompacted = records.map((r) => compactInspectionForLocalStorage(r, false));
+
+  const buildCandidates = (): string[] => {
+    const candidates: string[] = [];
+    const fullStr = JSON.stringify(fullCompacted);
+    if (fullStr.length <= MAX_INSPECTIONS_LOCALSTORAGE_CHARS) {
+      candidates.push(fullStr);
+    }
+    if (fullCompacted.length > 50) {
+      const s50 = JSON.stringify(fullCompacted.slice(0, 50));
+      if (s50.length <= MAX_INSPECTIONS_LOCALSTORAGE_CHARS) candidates.push(s50);
+    }
+    if (fullCompacted.length > 20) {
+      const s20 = JSON.stringify(fullCompacted.slice(0, 20));
+      if (s20.length <= MAX_INSPECTIONS_LOCALSTORAGE_CHARS) candidates.push(s20);
+    }
+    const ultra15 = JSON.stringify(
+      records.slice(0, 15).map((r) => compactInspectionForLocalStorage(r, true))
+    );
+    candidates.push(ultra15);
+    const ultra5 = JSON.stringify(
+      records.slice(0, 5).map((r) => compactInspectionForLocalStorage(r, true))
+    );
+    candidates.push(ultra5);
+    return candidates;
+  };
+
+  for (const payload of buildCandidates()) {
+    if (safeLocalStorageSetItem(INSPECTIONS_STORAGE_KEY, payload)) {
+      return;
+    }
+  }
+
+  // Last resort: remove stale localStorage cache cleanly so IndexedDB remains the sole local store
+  try {
+    localStorage.removeItem(INSPECTIONS_STORAGE_KEY);
+  } catch {
+    // ignore storage removal failure
+  }
+}
+
 export function getStoredInspections(): InspectionRecord[] {
+  if (memoryInspectionsCache !== null) {
+    return [...memoryInspectionsCache];
+  }
   try {
     const data = localStorage.getItem(INSPECTIONS_STORAGE_KEY);
     if (!data) {
@@ -311,11 +493,12 @@ export function getStoredInspections(): InspectionRecord[] {
 export function saveInspectionRecord(record: InspectionRecord): InspectionRecord[] {
   const current = getStoredInspections();
   const updated = [record, ...current.filter((r) => r.id !== record.id)];
+  memoryInspectionsCache = [...updated];
 
-  // Always save to IndexedDB (safe from quota limitations)
+  // Always save full lossless record to IndexedDB (safe from localStorage quota limits)
   idbSaveInspection(record).catch((err) => console.warn('IDB save warning:', err));
 
-  // Safely persist to localStorage with quota protection
+  // Safely persist compact cache to localStorage with quota protection
   safelyPersistInspections(updated);
 
   // Update vehicle's last inspection date and status
@@ -349,29 +532,33 @@ export function updateInspectionRecord(updatedRecord: InspectionRecord) {
   const idx = list.findIndex((r) => r.id === updatedRecord.id);
   if (idx >= 0) {
     list[idx] = updatedRecord;
-    safelyPersistInspections(list);
-    idbSaveInspection(updatedRecord).catch((err) => console.warn('IDB update warning:', err));
+  } else {
+    list.unshift(updatedRecord);
   }
+  memoryInspectionsCache = [...list];
+  safelyPersistInspections(list);
+  idbSaveInspection(updatedRecord).catch((err) => console.warn('IDB update warning:', err));
 }
 
 export function deleteInspectionRecord(recordId: string): InspectionRecord[] {
   const list = getStoredInspections().filter((r) => r.id !== recordId);
+  memoryInspectionsCache = [...list];
   safelyPersistInspections(list);
   idbDeleteInspection(recordId).catch((err) => console.warn('IDB delete warning:', err));
   return list;
 }
 
 export function clearAllInspectionRecords(): InspectionRecord[] {
+  memoryInspectionsCache = [];
   safelyPersistInspections([]);
   idbClearAllInspections().catch((err) => console.warn('IDB clear warning:', err));
   return [];
 }
 
 export function replaceAllInspections(records: InspectionRecord[]): InspectionRecord[] {
+  memoryInspectionsCache = [...records];
   safelyPersistInspections(records);
-  idbClearAllInspections()
-    .then(() => Promise.all(records.map((rec) => idbSaveInspection(rec))))
-    .catch((err) => console.warn('IDB replaceAll warning:', err));
+  idbReplaceAllInspections(records).catch((err) => console.warn('IDB replaceAll warning:', err));
   return records;
 }
 
@@ -447,16 +634,19 @@ export async function syncInspectionsFromIndexedDb(): Promise<InspectionRecord[]
         }
       }
       merged.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      memoryInspectionsCache = [...merged];
       return merged;
     }
   } catch (e) {
     console.warn('Sync from IDB error:', e);
   }
+  memoryInspectionsCache = [...localRecords];
   return localRecords;
 }
 
 export function clearAllSystemData(clearVehiclesAndStaff = false) {
   try {
+    memoryInspectionsCache = [];
     localStorage.setItem(INSPECTIONS_STORAGE_KEY, JSON.stringify([]));
     idbClearAllInspections().catch(() => {});
     if (clearVehiclesAndStaff) {
@@ -469,6 +659,7 @@ export function clearAllSystemData(clearVehiclesAndStaff = false) {
 
 export function resetToInitialDemoData() {
   try {
+    memoryInspectionsCache = null;
     localStorage.removeItem(VEHICLES_STORAGE_KEY);
     localStorage.removeItem(INSPECTIONS_STORAGE_KEY);
     localStorage.removeItem(STAFF_STORAGE_KEY);
@@ -497,7 +688,7 @@ export function getCurrentUser(): UserProfile {
 
 export function setCurrentUser(user: UserProfile) {
   try {
-    localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(user));
+    safeLocalStorageSetItem(CURRENT_USER_KEY, JSON.stringify(user));
   } catch (e) {
     console.error(e);
   }
@@ -562,7 +753,7 @@ export function saveGoogleSheetsConfig(config: GoogleSheetsConfig) {
         `https://drive.google.com/drive/folders/${resolvedImageFolderId}`,
       appsScriptUrl: (config.appsScriptUrl || DEFAULT_APPS_SCRIPT_URL).trim(),
     };
-    localStorage.setItem(GSHEETS_CONFIG_KEY, JSON.stringify(normalized));
+    safeLocalStorageSetItem(GSHEETS_CONFIG_KEY, JSON.stringify(normalized));
   } catch (e) {
     console.error(e);
   }
@@ -614,7 +805,8 @@ export function getStoredDamageRecords(): VehicleDamageItem[] {
         return nextPlate !== d.plateNumber ? { ...d, plateNumber: nextPlate } : d;
       });
     if (realItems.length !== parsed.length || plateChanged) {
-      localStorage.setItem(DAMAGE_RECORDS_KEY, JSON.stringify(realItems));
+      const compactDamages = realItems.map((d) => compactDamageForLocalStorage(d, false));
+      safeLocalStorageSetItem(DAMAGE_RECORDS_KEY, JSON.stringify(compactDamages));
     }
     return realItems;
   } catch (e) {
@@ -632,7 +824,11 @@ export function saveDamageRecord(item: VehicleDamageItem): VehicleDamageItem[] {
     } else {
       list.unshift(item);
     }
-    localStorage.setItem(DAMAGE_RECORDS_KEY, JSON.stringify(list));
+    const compacted = list.map((d) => compactDamageForLocalStorage(d, false));
+    if (!safeLocalStorageSetItem(DAMAGE_RECORDS_KEY, JSON.stringify(compacted))) {
+      const stripped = compacted.map((d) => compactDamageForLocalStorage(d, true));
+      safeLocalStorageSetItem(DAMAGE_RECORDS_KEY, JSON.stringify(stripped));
+    }
     return list;
   } catch (e) {
     console.error('Error saving damage record', e);
@@ -642,7 +838,11 @@ export function saveDamageRecord(item: VehicleDamageItem): VehicleDamageItem[] {
 
 export function saveAllDamageRecords(records: VehicleDamageItem[]) {
   try {
-    localStorage.setItem(DAMAGE_RECORDS_KEY, JSON.stringify(records));
+    const compacted = records.map((d) => compactDamageForLocalStorage(d, false));
+    if (!safeLocalStorageSetItem(DAMAGE_RECORDS_KEY, JSON.stringify(compacted))) {
+      const stripped = compacted.map((d) => compactDamageForLocalStorage(d, true));
+      safeLocalStorageSetItem(DAMAGE_RECORDS_KEY, JSON.stringify(stripped));
+    }
   } catch (e) {
     console.error('Error saving all damage records', e);
   }
@@ -651,7 +851,8 @@ export function saveAllDamageRecords(records: VehicleDamageItem[]) {
 export function deleteDamageRecord(id: string): VehicleDamageItem[] {
   try {
     const list = getStoredDamageRecords().filter((d) => d.id !== id);
-    localStorage.setItem(DAMAGE_RECORDS_KEY, JSON.stringify(list));
+    const compacted = list.map((d) => compactDamageForLocalStorage(d, false));
+    safeLocalStorageSetItem(DAMAGE_RECORDS_KEY, JSON.stringify(compacted));
     return list;
   } catch (e) {
     console.error('Error deleting damage record', e);
@@ -884,7 +1085,8 @@ export function getStoredFuelLogs(): FuelLogRecord[] {
     const recalculated = recalculateFuelLogs(realLogs);
     const serialized = JSON.stringify(recalculated);
     if (serialized !== data) {
-      localStorage.setItem(FUEL_LOGS_KEY, serialized);
+      const compactFuel = recalculated.map((f) => compactFuelLogForLocalStorage(f, false));
+      safeLocalStorageSetItem(FUEL_LOGS_KEY, JSON.stringify(compactFuel));
     }
     return recalculated;
   } catch (e) {
@@ -914,7 +1116,11 @@ export function saveFuelLog(record: FuelLogRecord): FuelLogRecord[] {
       list.unshift(record);
     }
     const recalculated = recalculateFuelLogs(list);
-    localStorage.setItem(FUEL_LOGS_KEY, JSON.stringify(recalculated));
+    const compacted = recalculated.map((f) => compactFuelLogForLocalStorage(f, false));
+    if (!safeLocalStorageSetItem(FUEL_LOGS_KEY, JSON.stringify(compacted))) {
+      const stripped = compacted.map((f) => compactFuelLogForLocalStorage(f, true));
+      safeLocalStorageSetItem(FUEL_LOGS_KEY, JSON.stringify(stripped));
+    }
     return recalculated;
   } catch (e) {
     console.error('Error saving fuel log', e);
@@ -926,7 +1132,8 @@ export function deleteFuelLog(id: string): FuelLogRecord[] {
   try {
     const list = getStoredFuelLogs().filter((f) => f.id !== id);
     const recalculated = recalculateFuelLogs(list);
-    localStorage.setItem(FUEL_LOGS_KEY, JSON.stringify(recalculated));
+    const compacted = recalculated.map((f) => compactFuelLogForLocalStorage(f, false));
+    safeLocalStorageSetItem(FUEL_LOGS_KEY, JSON.stringify(compacted));
     return recalculated;
   } catch (e) {
     console.error('Error deleting fuel log', e);
@@ -937,7 +1144,11 @@ export function deleteFuelLog(id: string): FuelLogRecord[] {
 export function saveAllFuelLogs(logs: FuelLogRecord[]): FuelLogRecord[] {
   const recalculated = recalculateFuelLogs(logs);
   try {
-    localStorage.setItem(FUEL_LOGS_KEY, JSON.stringify(recalculated));
+    const compacted = recalculated.map((f) => compactFuelLogForLocalStorage(f, false));
+    if (!safeLocalStorageSetItem(FUEL_LOGS_KEY, JSON.stringify(compacted))) {
+      const stripped = compacted.map((f) => compactFuelLogForLocalStorage(f, true));
+      safeLocalStorageSetItem(FUEL_LOGS_KEY, JSON.stringify(stripped));
+    }
   } catch (e) {
     console.error('Error saving all fuel logs', e);
   }
@@ -1031,7 +1242,7 @@ export function getStoredEquipmentInspections(): EquipmentInspectionRecord[] {
       return nextPlate !== r.plateNumber ? { ...r, plateNumber: nextPlate } : r;
     });
     if (plateChanged) {
-      localStorage.setItem(EQUIPMENT_INSPECTIONS_KEY, JSON.stringify(normalized));
+      safeLocalStorageSetItem(EQUIPMENT_INSPECTIONS_KEY, JSON.stringify(normalized));
     }
     return normalized;
   } catch (e) {
@@ -1049,7 +1260,7 @@ export function saveEquipmentInspection(record: EquipmentInspectionRecord): Equi
     } else {
       list.unshift(record);
     }
-    localStorage.setItem(EQUIPMENT_INSPECTIONS_KEY, JSON.stringify(list));
+    safeLocalStorageSetItem(EQUIPMENT_INSPECTIONS_KEY, JSON.stringify(list));
     return list;
   } catch (e) {
     console.error('Error saving equipment inspection', e);
@@ -1059,7 +1270,7 @@ export function saveEquipmentInspection(record: EquipmentInspectionRecord): Equi
 
 export function saveAllEquipmentInspections(records: EquipmentInspectionRecord[]) {
   try {
-    localStorage.setItem(EQUIPMENT_INSPECTIONS_KEY, JSON.stringify(records));
+    safeLocalStorageSetItem(EQUIPMENT_INSPECTIONS_KEY, JSON.stringify(records));
   } catch (e) {
     console.error('Error saving all equipment inspections', e);
   }
@@ -1068,7 +1279,7 @@ export function saveAllEquipmentInspections(records: EquipmentInspectionRecord[]
 export function deleteEquipmentInspection(id: string): EquipmentInspectionRecord[] {
   try {
     const list = getStoredEquipmentInspections().filter((r) => r.id !== id);
-    localStorage.setItem(EQUIPMENT_INSPECTIONS_KEY, JSON.stringify(list));
+    safeLocalStorageSetItem(EQUIPMENT_INSPECTIONS_KEY, JSON.stringify(list));
     return list;
   } catch (e) {
     console.error('Error deleting equipment inspection', e);
@@ -1095,7 +1306,7 @@ export function getStoredEquipmentRequisitions(): EquipmentRequisitionRecord[] {
       return nextPlate !== r.plateNumber ? { ...r, plateNumber: nextPlate } : r;
     });
     if (plateChanged) {
-      localStorage.setItem(EQUIPMENT_REQUISITIONS_KEY, JSON.stringify(normalized));
+      safeLocalStorageSetItem(EQUIPMENT_REQUISITIONS_KEY, JSON.stringify(normalized));
     }
     return normalized;
   } catch (e) {
@@ -1113,7 +1324,7 @@ export function saveEquipmentRequisition(record: EquipmentRequisitionRecord): Eq
     } else {
       list.unshift(record);
     }
-    localStorage.setItem(EQUIPMENT_REQUISITIONS_KEY, JSON.stringify(list));
+    safeLocalStorageSetItem(EQUIPMENT_REQUISITIONS_KEY, JSON.stringify(list));
     return list;
   } catch (e) {
     console.error('Error saving equipment requisition', e);
@@ -1123,7 +1334,7 @@ export function saveEquipmentRequisition(record: EquipmentRequisitionRecord): Eq
 
 export function saveAllEquipmentRequisitions(records: EquipmentRequisitionRecord[]) {
   try {
-    localStorage.setItem(EQUIPMENT_REQUISITIONS_KEY, JSON.stringify(records));
+    safeLocalStorageSetItem(EQUIPMENT_REQUISITIONS_KEY, JSON.stringify(records));
   } catch (e) {
     console.error('Error saving all equipment requisitions', e);
   }
@@ -1132,7 +1343,7 @@ export function saveAllEquipmentRequisitions(records: EquipmentRequisitionRecord
 export function deleteEquipmentRequisition(id: string): EquipmentRequisitionRecord[] {
   try {
     const list = getStoredEquipmentRequisitions().filter((r) => r.id !== id);
-    localStorage.setItem(EQUIPMENT_REQUISITIONS_KEY, JSON.stringify(list));
+    safeLocalStorageSetItem(EQUIPMENT_REQUISITIONS_KEY, JSON.stringify(list));
     return list;
   } catch (e) {
     console.error('Error deleting equipment requisition', e);
@@ -1162,7 +1373,7 @@ export function savePrintedRecords(
   records: Record<string, PrintRecordMeta>
 ): Record<string, PrintRecordMeta> {
   try {
-    localStorage.setItem(PRINTED_RECORDS_KEY, JSON.stringify(records));
+    safeLocalStorageSetItem(PRINTED_RECORDS_KEY, JSON.stringify(records));
   } catch (e) {
     console.error('Error saving printed records to localStorage', e);
   }
