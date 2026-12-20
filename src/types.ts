@@ -281,6 +281,46 @@ export interface PrintRecordMeta {
   printCount: number;
 }
 
+// ============================================
+// แบบเปลี่ยนเวรปฏิบัติงาน (การแพทย์ฉุกเฉิน อบต.หงษ์เจริญ)
+// ============================================
+export type ShiftSwapStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ShiftSwapRecord {
+  id: string;
+  swapNo: string;
+  writtenAtLocation: string; // default 'สำนักงานองค์การบริหารส่วนตำบลหงษ์เจริญ'
+  writeDay: string;
+  writeMonth: string;
+  writeYear: string;
+  orderNumber: string;
+  orderYear: string;
+  orderMonth: string;
+  orderBuddhistYear: string;
+  requesterName: string;
+  requesterPosition: string; // default 'คนงานทั่วไป'
+  requesterOffice: string; // default 'ปลัด'
+  originalDay: string;
+  originalMonth: string;
+  originalYear: string;
+  substituteName: string;
+  substitutePosition: string; // default 'คนงานทั่วไป'
+  substituteOffice: string; // default 'ปลัด'
+  swapDay: string;
+  swapMonth: string;
+  swapYear: string;
+  requesterReturnDay?: string;
+  requesterReturnMonth?: string;
+  requesterReturnYear?: string;
+  reason?: string;
+  status: ShiftSwapStatus;
+  approvedBy?: string;
+  approvedAt?: string;
+  createdAt: number;
+  uploadTimestamp: string;
+  googleSheetsSyncStatus?: 'synced' | 'pending' | 'failed' | 'not_connected';
+}
+
 // Master Cloud Database Snapshot for Google Drive Persistence
 export interface MasterDatabasePayload {
   inspections: InspectionRecord[];
@@ -290,6 +330,7 @@ export interface MasterDatabasePayload {
   fuelLogs: FuelLogRecord[];
   equipmentInspections?: EquipmentInspectionRecord[];
   equipmentRequisitions?: EquipmentRequisitionRecord[];
+  shiftSwaps?: ShiftSwapRecord[];
   printedRecords?: Record<string, PrintRecordMeta>;
   spreadsheetId?: string;
   spreadsheetUrl?: string;

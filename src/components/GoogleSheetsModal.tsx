@@ -8,6 +8,7 @@ import {
   FuelLogRecord,
   EquipmentInspectionRecord,
   EquipmentRequisitionRecord,
+  ShiftSwapRecord,
   PrintRecordMeta,
 } from '../types';
 import {
@@ -27,6 +28,7 @@ import {
   Fuel,
   PackageCheck,
   PackagePlus,
+  ArrowLeftRight,
   Printer,
   Copy,
   Check,
@@ -48,6 +50,7 @@ import {
   syncFuelLogsToSheet,
   syncEquipmentInspectionsToSheet,
   syncRequisitionsToSheet,
+  syncShiftSwapsToSheet,
   syncPrintHistoryToSheet,
   INSPECTION_SHEET_TITLE,
   FOUR_SIDE_PHOTOS_SHEET_TITLE,
@@ -58,6 +61,7 @@ import {
   FUEL_SHEET_TITLE,
   EQUIPMENT_SHEET_TITLE,
   REQUISITION_SHEET_TITLE,
+  SHIFT_SWAP_SHEET_TITLE,
   PRINT_HISTORY_SHEET_TITLE,
 } from '../services/googleSheets';
 import { uploadInspectionMediaToDrive, saveMasterDatabaseToDrive } from '../services/googleDrive';
@@ -71,6 +75,7 @@ import {
   getStoredFuelLogs,
   getStoredEquipmentInspections,
   getStoredEquipmentRequisitions,
+  getStoredShiftSwaps,
   getStoredPrintedRecords,
 } from '../services/storage';
 import {
@@ -99,6 +104,7 @@ interface GoogleSheetsModalProps {
   fuelLogs?: FuelLogRecord[];
   equipmentInspections?: EquipmentInspectionRecord[];
   equipmentRequisitions?: EquipmentRequisitionRecord[];
+  shiftSwaps?: ShiftSwapRecord[];
   onSyncBackData?: (data: {
     vehicles: AmbulanceVehicle[];
     staffList: UserProfile[];
@@ -109,6 +115,7 @@ interface GoogleSheetsModalProps {
     equipmentInspections?: EquipmentInspectionRecord[];
     exactEquipmentItemIds?: string[];
     equipmentRequisitions?: EquipmentRequisitionRecord[];
+    shiftSwaps?: ShiftSwapRecord[];
     printedRecords?: Record<string, PrintRecordMeta>;
   }) => void;
 }
@@ -129,6 +136,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
   fuelLogs,
   equipmentInspections,
   equipmentRequisitions,
+  shiftSwaps,
   onSyncBackData,
 }) => {
   const [spreadsheetId, setSpreadsheetId] = useState(config.spreadsheetId || DEFAULT_SPREADSHEET_ID);
@@ -353,34 +361,35 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
       setSpreadsheetId(res.spreadsheetId);
       onSaveConfig(newConfig);
 
-      await syncInspectionsToSheet(res.spreadsheetId, inspections, token);
-      await syncVehiclesToSheet(res.spreadsheetId, vehicles, token);
-      await syncStaffToSheet(res.spreadsheetId, staffList, token);
-
       const currentDamage = damageRecords || getStoredDamageRecords();
-      await syncDamageToSheet(res.spreadsheetId, currentDamage, token);
-
       const currentFuel = fuelLogs || getStoredFuelLogs();
-      await syncFuelLogsToSheet(res.spreadsheetId, currentFuel, token);
-
       const currentEquipment = equipmentInspections || getStoredEquipmentInspections();
-      await syncEquipmentInspectionsToSheet(res.spreadsheetId, currentEquipment, token);
-
       const currentRequisitions = equipmentRequisitions || getStoredEquipmentRequisitions();
-      await syncRequisitionsToSheet(res.spreadsheetId, currentRequisitions, token);
-
+      const currentShiftSwaps = shiftSwaps || getStoredShiftSwaps();
       const currentPrinted = getStoredPrintedRecords();
-      await syncPrintHistoryToSheet(
-        res.spreadsheetId,
-        {
-          inspections,
-          equipmentInspections: currentEquipment,
-          equipmentRequisitions: currentRequisitions,
-          damageRecords: currentDamage,
-          printedRecords: currentPrinted,
-        },
-        token
-      );
+
+      await Promise.all([
+        syncInspectionsToSheet(res.spreadsheetId, inspections, token),
+        syncVehiclesToSheet(res.spreadsheetId, vehicles, token),
+        syncStaffToSheet(res.spreadsheetId, staffList, token),
+        syncDamageToSheet(res.spreadsheetId, currentDamage, token),
+        syncFuelLogsToSheet(res.spreadsheetId, currentFuel, token),
+        syncEquipmentInspectionsToSheet(res.spreadsheetId, currentEquipment, token),
+        syncRequisitionsToSheet(res.spreadsheetId, currentRequisitions, token),
+        syncShiftSwapsToSheet(res.spreadsheetId, currentShiftSwaps, token),
+        syncPrintHistoryToSheet(
+          res.spreadsheetId,
+          {
+            inspections,
+            equipmentInspections: currentEquipment,
+            equipmentRequisitions: currentRequisitions,
+            shiftSwaps: currentShiftSwaps,
+            damageRecords: currentDamage,
+            printedRecords: currentPrinted,
+          },
+          token
+        ),
+      ]);
 
       await appendAuditLogToSheet(
         res.spreadsheetId,
@@ -391,14 +400,14 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
           module: 'ระบบภาพรวม',
           targetItem: res.spreadsheetId,
           operator: `${currentUser.name} (${currentUser.role === 'admin' ? 'Admin' : currentUser.role === 'executive' ? 'Executive' : 'Staff'})`,
-          details: `สร้างชีตครบทั้ง 11 แท็บ: ตรวจสภาพรถ, ถ่ายสภาพรถ 4 ด้าน, รถยนต์ส่วนกลาง (รถกู้ชีพ) (${vehicles.length} คัน), เจ้าหน้าที่ (${staffList.length} คน), รอยรอบคัน (${currentDamage.length} จุด), น้ำมัน (${currentFuel.length} รายการ), ตรวจอุปกรณ์ BLS (${currentEquipment.length} รายการ + รายวัน), เบิกอุปกรณ์ (${currentRequisitions.length} ใบเบิก), ประวัติการพิมพ์รายงาน และ Audit Log`,
+          details: `สร้างชีตครบทั้ง 12 แท็บ: ตรวจสภาพรถ, ถ่ายสภาพรถ 4 ด้าน, รถยนต์ส่วนกลาง (รถกู้ชีพ) (${vehicles.length} คัน), เจ้าหน้าที่ (${staffList.length} คน), รอยรอบคัน (${currentDamage.length} จุด), น้ำมัน (${currentFuel.length} รายการ), ตรวจอุปกรณ์ BLS (${currentEquipment.length} รายการ + รายวัน), เบิกอุปกรณ์ (${currentRequisitions.length} ใบเบิก), แบบเปลี่ยนเวร (${currentShiftSwaps.length} ใบ), ประวัติการพิมพ์รายงาน และ Audit Log`,
         },
         token
       );
 
       setStatusMessage({
         type: 'success',
-        text: 'สร้าง Google Spreadsheet ครบถ้วนทั้ง 11 แท็บ (รวมประวัติการพิมพ์รายงาน) และซิงค์ข้อมูลเริ่มต้นเรียบร้อยแล้ว!',
+        text: 'สร้าง Google Spreadsheet ครบถ้วนทั้ง 12 แท็บ (รวมแบบเปลี่ยนเวร & ประวัติการพิมพ์รายงาน) และซิงค์ข้อมูลเริ่มต้นเรียบร้อยแล้ว!',
       });
     } catch (err: any) {
       console.error(err);
@@ -445,69 +454,71 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
         appsScriptUrl: activeBridgeUrl || config.appsScriptUrl,
       });
 
-      await ensureAllSpreadsheetTabs(cleanCurrentSheetId, activeToken);
+      await ensureAllSpreadsheetTabs(cleanCurrentSheetId, activeToken, true);
 
-      const syncedInspectionsList: InspectionRecord[] = [];
-      for (const rec of inspections) {
-        const updatedRec = { ...rec };
+      const syncedInspectionsList = await Promise.all(
+        inspections.map(async (rec) => {
+          const updatedRec = { ...rec };
 
-        if (!updatedRec.driveLinks?.folderUrl) {
-          try {
-            const driveLinks = await uploadInspectionMediaToDrive(activeToken, updatedRec);
-            updatedRec.driveLinks = driveLinks;
-          } catch (dErr) {
-            console.warn('Google Drive upload error for record:', updatedRec.id, dErr);
+          if (!updatedRec.driveLinks?.folderUrl) {
+            try {
+              const driveLinks = await uploadInspectionMediaToDrive(activeToken, updatedRec);
+              updatedRec.driveLinks = driveLinks;
+            } catch (dErr) {
+              console.warn('Google Drive upload error for record:', updatedRec.id, dErr);
+            }
           }
-        }
 
-        updatedRec.googleSheetsSyncStatus = 'synced';
-        onUpdateInspection(updatedRec);
-        syncedInspectionsList.push(updatedRec);
-      }
-
-      await syncInspectionsToSheet(cleanCurrentSheetId, syncedInspectionsList, activeToken);
-      await syncVehiclesToSheet(cleanCurrentSheetId, vehicles, activeToken);
-      await syncStaffToSheet(cleanCurrentSheetId, staffList, activeToken);
-
-      const currentDamage = damageRecords || getStoredDamageRecords();
-      await syncDamageToSheet(cleanCurrentSheetId, currentDamage, activeToken);
-
-      const currentFuel = fuelLogs || getStoredFuelLogs();
-      await syncFuelLogsToSheet(cleanCurrentSheetId, currentFuel, activeToken);
-
-      const currentEquipment = equipmentInspections || getStoredEquipmentInspections();
-      await syncEquipmentInspectionsToSheet(cleanCurrentSheetId, currentEquipment, activeToken);
-
-      const currentRequisitions = equipmentRequisitions || getStoredEquipmentRequisitions();
-      await syncRequisitionsToSheet(cleanCurrentSheetId, currentRequisitions, activeToken);
-
-      const currentPrinted = getStoredPrintedRecords();
-      await syncPrintHistoryToSheet(
-        cleanCurrentSheetId,
-        {
-          inspections: syncedInspectionsList,
-          equipmentInspections: currentEquipment,
-          equipmentRequisitions: currentRequisitions,
-          damageRecords: currentDamage,
-          printedRecords: currentPrinted,
-        },
-        activeToken
+          updatedRec.googleSheetsSyncStatus = 'synced';
+          onUpdateInspection(updatedRec);
+          return updatedRec;
+        })
       );
 
-      await saveMasterDatabaseToDrive(activeToken, {
-        inspections: syncedInspectionsList,
-        vehicles,
-        staffList,
-        damageRecords: currentDamage,
-        fuelLogs: currentFuel,
-        equipmentInspections: currentEquipment,
-        equipmentRequisitions: currentRequisitions,
-        printedRecords: currentPrinted,
-        spreadsheetId: cleanCurrentSheetId,
-        spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${cleanCurrentSheetId}/edit`,
-        lastSyncedAt: new Date().toLocaleString('th-TH'),
-        version: 1,
-      }).catch((err) => console.warn('Drive master snapshot warning:', err));
+      const currentDamage = damageRecords || getStoredDamageRecords();
+      const currentFuel = fuelLogs || getStoredFuelLogs();
+      const currentEquipment = equipmentInspections || getStoredEquipmentInspections();
+      const currentRequisitions = equipmentRequisitions || getStoredEquipmentRequisitions();
+      const currentShiftSwaps = shiftSwaps || getStoredShiftSwaps();
+      const currentPrinted = getStoredPrintedRecords();
+
+      await Promise.all([
+        syncInspectionsToSheet(cleanCurrentSheetId, syncedInspectionsList, activeToken),
+        syncVehiclesToSheet(cleanCurrentSheetId, vehicles, activeToken),
+        syncStaffToSheet(cleanCurrentSheetId, staffList, activeToken),
+        syncDamageToSheet(cleanCurrentSheetId, currentDamage, activeToken),
+        syncFuelLogsToSheet(cleanCurrentSheetId, currentFuel, activeToken),
+        syncEquipmentInspectionsToSheet(cleanCurrentSheetId, currentEquipment, activeToken),
+        syncRequisitionsToSheet(cleanCurrentSheetId, currentRequisitions, activeToken),
+        syncShiftSwapsToSheet(cleanCurrentSheetId, currentShiftSwaps, activeToken),
+        syncPrintHistoryToSheet(
+          cleanCurrentSheetId,
+          {
+            inspections: syncedInspectionsList,
+            equipmentInspections: currentEquipment,
+            equipmentRequisitions: currentRequisitions,
+            shiftSwaps: currentShiftSwaps,
+            damageRecords: currentDamage,
+            printedRecords: currentPrinted,
+          },
+          activeToken
+        ),
+        saveMasterDatabaseToDrive(activeToken, {
+          inspections: syncedInspectionsList,
+          vehicles,
+          staffList,
+          damageRecords: currentDamage,
+          fuelLogs: currentFuel,
+          equipmentInspections: currentEquipment,
+          equipmentRequisitions: currentRequisitions,
+          shiftSwaps: currentShiftSwaps,
+          printedRecords: currentPrinted,
+          spreadsheetId: cleanCurrentSheetId,
+          spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${cleanCurrentSheetId}/edit`,
+          lastSyncedAt: new Date().toLocaleString('th-TH'),
+          version: 1,
+        }).catch((err) => console.warn('Drive master snapshot warning:', err)),
+      ]);
 
       const count = syncedInspectionsList.length;
       await appendAuditLogToSheet(
@@ -519,7 +530,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
           module: 'ระบบภาพรวม',
           targetItem: `สเปรดชีต ${cleanCurrentSheetId.slice(0, 10)}...`,
           operator: `${currentUser.name} (${currentUser.role === 'admin' ? 'Admin' : currentUser.role === 'executive' ? 'Executive' : 'Staff'})`,
-          details: `ซิงค์ตรวจสภาพ ${count} รายการ, รถยนต์ส่วนกลาง (รถกู้ชีพ) ${vehicles.length} คัน, เจ้าหน้าที่ ${staffList.length} คน, รอยรอบคัน ${currentDamage.length} จุด, เติมน้ำมัน ${currentFuel.length} ครั้ง, อุปกรณ์ BLS ${currentEquipment.length} รายการ, เบิกอุปกรณ์ ${currentRequisitions.length} ใบเบิก และประวัติสถานะการพิมพ์รายงาน`,
+          details: `ซิงค์ตรวจสภาพ ${count} รายการ, รถยนต์ส่วนกลาง (รถกู้ชีพ) ${vehicles.length} คัน, เจ้าหน้าที่ ${staffList.length} คน, รอยรอบคัน ${currentDamage.length} จุด, เติมน้ำมัน ${currentFuel.length} ครั้ง, อุปกรณ์ BLS ${currentEquipment.length} รายการ, เบิกอุปกรณ์ ${currentRequisitions.length} ใบเบิก, แบบเปลี่ยนเวร ${currentShiftSwaps.length} ใบ และประวัติสถานะการพิมพ์รายงาน`,
         },
         activeToken
       );
@@ -538,7 +549,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
 
       setStatusMessage({
         type: 'success',
-        text: `ซิงค์ข้อมูลลง Google Sheets & โฟลเดอร์ Drive ครบถ้วนทั้ง 11 แท็บ (ตรวจสภาพ ${count}, รูปถ่าย 4 ด้าน ${count}, รถยนต์ส่วนกลาง (รถกู้ชีพ) ${vehicles.length}, เจ้าหน้าที่ ${staffList.length}, รอยรอบคัน ${currentDamage.length}, น้ำมัน ${currentFuel.length}, อุปกรณ์ BLS ${currentEquipment.length} + ประวัติจำนวนรายวัน, เบิกอุปกรณ์ ${currentRequisitions.length} และประวัติการพิมพ์รายงาน พิมพ์แล้ว/ยังไม่พิมพ์)!`,
+        text: `ซิงค์ข้อมูลลง Google Sheets & โฟลเดอร์ Drive ครบถ้วนทั้ง 12 แท็บ (ตรวจสภาพ ${count}, รูปถ่าย 4 ด้าน ${count}, รถยนต์ส่วนกลาง (รถกู้ชีพ) ${vehicles.length}, เจ้าหน้าที่ ${staffList.length}, รอยรอบคัน ${currentDamage.length}, น้ำมัน ${currentFuel.length}, อุปกรณ์ BLS ${currentEquipment.length} + ประวัติจำนวนรายวัน, เบิกอุปกรณ์ ${currentRequisitions.length}, แบบเปลี่ยนเวร ${currentShiftSwaps.length} และประวัติการพิมพ์รายงาน พิมพ์แล้ว/ยังไม่พิมพ์)!`,
       });
     } catch (err: any) {
       setStatusMessage({
@@ -575,6 +586,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
         pulled.fuelLogs.length +
         pulled.equipmentInspections.length +
         pulled.equipmentRequisitions.length +
+        pulled.shiftSwaps.length +
         Object.keys(pulled.printedRecords || {}).length;
 
       if (totalPulled === 0 && !activeToken && !bridgeReady) {
@@ -740,6 +752,10 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
               <div className="flex items-center gap-1.5 rounded-lg bg-white/80 p-1.5 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300">
                 <PackagePlus className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
                 <span className="truncate">{REQUISITION_SHEET_TITLE}</span>
+              </div>
+              <div className="flex items-center gap-1.5 rounded-lg bg-white/80 p-1.5 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300">
+                <ArrowLeftRight className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                <span className="truncate">{SHIFT_SWAP_SHEET_TITLE}</span>
               </div>
               <div className="flex items-center gap-1.5 rounded-lg bg-white/80 p-1.5 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300">
                 <Truck className="h-3.5 w-3.5 text-sky-600 shrink-0" />

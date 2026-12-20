@@ -61,26 +61,24 @@ export async function compressImage(
   maxHeight = Math.max(100, Math.round(maxHeight));
   quality = Math.min(1.0, Math.max(0.1, quality));
 
-  // Obtain source string safely
+  // Obtain source string fast via ObjectURL for File/Blob (avoids multi-MB FileReader base64 decode overhead)
   let rawSrc = '';
   let isBlobUrl = false;
-  try {
-    if (typeof dataUrlOrFile === 'string') {
-      rawSrc = dataUrlOrFile;
-    } else if (dataUrlOrFile instanceof Blob) {
-      rawSrc = await fileToDataUrl(dataUrlOrFile);
-    } else {
-      return '';
-    }
-  } catch (_readErr) {
-    if (typeof dataUrlOrFile !== 'string') {
+  if (typeof dataUrlOrFile === 'string') {
+    rawSrc = dataUrlOrFile;
+  } else if (dataUrlOrFile instanceof Blob) {
+    try {
+      rawSrc = URL.createObjectURL(dataUrlOrFile);
+      isBlobUrl = true;
+    } catch {
       try {
-        rawSrc = URL.createObjectURL(dataUrlOrFile);
-        isBlobUrl = true;
+        rawSrc = await fileToDataUrl(dataUrlOrFile);
       } catch {
         return '';
       }
     }
+  } else {
+    return '';
   }
 
   return new Promise((resolve) => {

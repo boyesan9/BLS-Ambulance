@@ -9,3 +9,31 @@
     background-color: #f8fafc;
   }
 }
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm 14mm;
+  }
+
+  body.shift-swap-printing {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.shift-swap-printing > *:not(#shift-swap-print-portal) {
+    display: none !important;
+  }
+
+  body.shift-swap-printing #shift-swap-print-portal {
+    display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: 'TH Sarabun IT๙', 'TH Sarabun IT9', 'THSarabunIT9', 'TH SarabunPSK', 'TH Sarabun New', 'Sarabun', 'Prompt', sans-serif !important;
+    font-size: 16pt !important;
+  }
+}
+

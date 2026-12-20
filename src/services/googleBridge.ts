@@ -135,9 +135,11 @@ function isNetworkFetchError(err: unknown): boolean {
   );
 }
 
+const preferProxyUrls = new Set<string>();
+
 /**
  * Call the deployed Google Apps Script Web App (exec URL) without requiring browser Google OAuth.
- * Uses text/plain + credentials: omit to avoid CORS preflight failures, with automatic /api/apps-script proxy fallback.
+ * Uses text/plain + credentials: omit to avoid CORS preflight failures, with automatic sticky /api/apps-script proxy fallback.
  */
 export async function callAppsScriptBridge<T = any>(
   action: string,
@@ -157,6 +159,43 @@ export async function callAppsScriptBridge<T = any>(
     imageDriveFolderId: payload.imageDriveFolderId || getActiveImageDriveFolderId(),
     ...payload,
   };
+
+  const callViaProxy = async (): Promise<T | null> => {
+    const proxyRes = await fetch('/api/apps-script', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        url: validUrl,
+        payload: bodyPayload,
+      }),
+    });
+
+    const contentType = (proxyRes.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      const proxyData = await proxyRes.json();
+      if (!proxyRes.ok || proxyData?.ok === false) {
+        throw new Error(
+          proxyData?.error || `Apps Script ตอบกลับสถานะผิดพลาด (${proxyRes.status})`
+        );
+      }
+      return proxyData as T;
+    }
+    return null;
+  };
+
+  // If direct CORS failed earlier in this session for this URL, skip straight to proxy to avoid double latency
+  if (preferProxyUrls.has(validUrl)) {
+    try {
+      const proxied = await callViaProxy();
+      if (proxied !== null) return proxied;
+    } catch (proxyErr: any) {
+      if (!isNetworkFetchError(proxyErr) && proxyErr?.message) {
+        throw proxyErr;
+      }
+    }
+  }
 
   try {
     const res = await fetch(validUrl, {
@@ -185,26 +224,10 @@ export async function callAppsScriptBridge<T = any>(
 
     // Fallback through same-origin server proxy to bypass browser CORS/302 redirect blocks
     try {
-      const proxyRes = await fetch('/api/apps-script', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          url: validUrl,
-          payload: bodyPayload,
-        }),
-      });
-
-      const contentType = (proxyRes.headers.get('content-type') || '').toLowerCase();
-      if (contentType.includes('application/json')) {
-        const proxyData = await proxyRes.json();
-        if (!proxyRes.ok || proxyData?.ok === false) {
-          throw new Error(
-            proxyData?.error || `Apps Script ตอบกลับสถานะผิดพลาด (${proxyRes.status})`
-          );
-        }
-        return proxyData as T;
+      const proxied = await callViaProxy();
+      if (proxied !== null) {
+        preferProxyUrls.add(validUrl);
+        return proxied;
       }
     } catch (proxyErr: any) {
       if (!isNetworkFetchError(proxyErr) && proxyErr?.message) {

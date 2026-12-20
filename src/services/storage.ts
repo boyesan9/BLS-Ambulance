@@ -7,6 +7,7 @@ import {
   FuelLogRecord,
   EquipmentInspectionRecord,
   EquipmentRequisitionRecord,
+  ShiftSwapRecord,
   PrintRecordMeta,
 } from '../types';
 import { createFreshChecklist } from '../data/defaultChecklist';
@@ -667,6 +668,7 @@ export function resetToInitialDemoData() {
     localStorage.removeItem(FUEL_LOGS_KEY);
     localStorage.removeItem(EQUIPMENT_INSPECTIONS_KEY);
     localStorage.removeItem(EQUIPMENT_REQUISITIONS_KEY);
+    localStorage.removeItem(SHIFT_SWAP_RECORDS_KEY);
     localStorage.removeItem(PRINTED_RECORDS_KEY);
     idbClearAllInspections().catch(() => {});
   } catch (e) {
@@ -1430,4 +1432,55 @@ export function mergePrintedRecords(
   return merged;
 }
 
+// ============================================
+// แบบเปลี่ยนเวรปฏิบัติงาน (การแพทย์ฉุกเฉิน อบต.หงษ์เจริญ)
+// ============================================
+const SHIFT_SWAP_RECORDS_KEY = 'bls_shift_swaps_v1';
 
+export function getStoredShiftSwaps(): ShiftSwapRecord[] {
+  try {
+    const data = localStorage.getItem(SHIFT_SWAP_RECORDS_KEY);
+    if (!data) return [];
+    const parsed: ShiftSwapRecord[] = JSON.parse(data);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    console.error('Error loading shift swap records from localStorage', e);
+    return [];
+  }
+}
+
+export function saveShiftSwap(record: ShiftSwapRecord): ShiftSwapRecord[] {
+  try {
+    const list = getStoredShiftSwaps();
+    const idx = list.findIndex((r) => r.id === record.id);
+    if (idx >= 0) {
+      list[idx] = record;
+    } else {
+      list.unshift(record);
+    }
+    safeLocalStorageSetItem(SHIFT_SWAP_RECORDS_KEY, JSON.stringify(list));
+    return list;
+  } catch (e) {
+    console.error('Error saving shift swap record', e);
+    return getStoredShiftSwaps();
+  }
+}
+
+export function saveAllShiftSwaps(records: ShiftSwapRecord[]) {
+  try {
+    safeLocalStorageSetItem(SHIFT_SWAP_RECORDS_KEY, JSON.stringify(records));
+  } catch (e) {
+    console.error('Error saving all shift swap records', e);
+  }
+}
+
+export function deleteShiftSwap(id: string): ShiftSwapRecord[] {
+  try {
+    const list = getStoredShiftSwaps().filter((r) => r.id !== id);
+    safeLocalStorageSetItem(SHIFT_SWAP_RECORDS_KEY, JSON.stringify(list));
+    return list;
+  } catch (e) {
+    console.error('Error deleting shift swap record', e);
+    return getStoredShiftSwaps();
+  }
+}

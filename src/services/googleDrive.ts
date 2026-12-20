@@ -12,7 +12,14 @@ import {
   getActiveDriveFolderId,
   getActiveImageDriveFolderId,
 } from './googleBridge';
-import { DEFAULT_IMAGE_DRIVE_FOLDER_URL, normalizePlateNumber } from './storage';
+import {
+  DEFAULT_IMAGE_DRIVE_FOLDER_URL,
+  normalizePlateNumber,
+  toDisplayableDriveImageUrl,
+} from './storage';
+
+const driveFolderCache = new Map<string, { folderId: string; folderUrl: string }>();
+const masterDbFileIdCache = new Map<string, string>();
 
 // Convert base64 data URL to Blob
 export function dataUrlToBlob(dataUrl: string): { blob: Blob; mimeType: string } {
@@ -105,6 +112,12 @@ export async function getOrCreateInspectionFolder(
     };
   }
 
+  const cacheKey = `${parentFolderId || 'root'}::${folderName}`;
+  const cachedFolder = driveFolderCache.get(cacheKey);
+  if (cachedFolder) {
+    return cachedFolder;
+  }
+
   // Search for existing folder inside configured parent folder first
   const parentClause = parentFolderId ? ` and '${parentFolderId}' in parents` : '';
   const query = `name = '${folderName}'${parentClause} and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
@@ -118,10 +131,12 @@ export async function getOrCreateInspectionFolder(
   if (searchRes.ok) {
     const data = await searchRes.json();
     if (data.files && data.files.length > 0) {
-      return {
+      const resolved = {
         folderId: data.files[0].id,
         folderUrl: data.files[0].webViewLink || `https://drive.google.com/drive/folders/${data.files[0].id}`,
       };
+      driveFolderCache.set(cacheKey, resolved);
+      return resolved;
     }
   } else if (searchRes.status === 401 || searchRes.status === 403) {
     const err = await searchRes.json().catch(() => ({}));
@@ -152,10 +167,12 @@ export async function getOrCreateInspectionFolder(
   }
 
   const folderData = await createRes.json();
-  return {
+  const created = {
     folderId: folderData.id,
     folderUrl: folderData.webViewLink || `https://drive.google.com/drive/folders/${folderData.id}`,
   };
+  driveFolderCache.set(cacheKey, created);
+  return created;
 }
 
 // Upload a single file to Google Drive using multipart upload (or Apps Script Bridge when no OAuth token)
@@ -236,19 +253,17 @@ export async function uploadFileToDrive(
 
   const result = await uploadRes.json();
 
-  // Best-effort public read permission so historical inspection photos display in any browser/device
-  try {
-    await fetch(`https://www.googleapis.com/drive/v3/files/${result.id}/permissions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ role: 'reader', type: 'anyone' }),
-    });
-  } catch (permErr) {
+  // Fire-and-forget public read permission so historical inspection photos display on any device without blocking upload latency
+  fetch(`https://www.googleapis.com/drive/v3/files/${result.id}/permissions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ role: 'reader', type: 'anyone' }),
+  }).catch((permErr) => {
     console.warn('Could not set anyone reader permission on Drive file:', permErr);
-  }
+  });
 
   return {
     fileId: result.id,
@@ -271,11 +286,13 @@ export async function uploadInspectionMediaToDrive(
   const safeCode = record.vehicleCode.replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeId = record.id.slice(-6);
 
-  // Upload 4 side photos
+  // Upload all 4 side photos and optional document attachment IN PARALLEL for maximum speed
   const photoKeys: Array<keyof typeof record.photos> = ['front', 'rear', 'left', 'right'];
   let attemptedUploads = 0;
   let succeededUploads = 0;
   let lastError: any = null;
+
+  const uploadTasks: Promise<void>[] = [];
 
   for (const key of photoKeys) {
     const photoDataUrl = record.photos[key];
@@ -286,49 +303,58 @@ export async function uploadInspectionMediaToDrive(
     ) {
       attemptedUploads += 1;
       const fileName = `${safeCode}_${key.toUpperCase()}_${safeId}.jpg`;
-      try {
-        const uploaded = await uploadFileToDrive(
+      uploadTasks.push(
+        uploadFileToDrive(
           accessToken,
           fileName,
           photoDataUrl,
           folderId,
           'BLS_Ambulance_Inspections_Media'
-        );
-        succeededUploads += 1;
-        if (uploaded.folderUrl) links.folderUrl = uploaded.folderUrl;
-        if (uploaded.folderId) links.folderId = uploaded.folderId;
-        if (key === 'front') links.frontPhotoUrl = uploaded.webViewLink;
-        if (key === 'rear') links.rearPhotoUrl = uploaded.webViewLink;
-        if (key === 'left') links.leftPhotoUrl = uploaded.webViewLink;
-        if (key === 'right') links.rightPhotoUrl = uploaded.webViewLink;
-      } catch (e) {
-        lastError = e;
-        console.warn(`Failed to upload ${key} photo to Google Drive`, e);
-      }
+        )
+          .then((uploaded) => {
+            succeededUploads += 1;
+            if (uploaded.folderUrl) links.folderUrl = uploaded.folderUrl;
+            if (uploaded.folderId) links.folderId = uploaded.folderId;
+            if (key === 'front') links.frontPhotoUrl = uploaded.webViewLink;
+            if (key === 'rear') links.rearPhotoUrl = uploaded.webViewLink;
+            if (key === 'left') links.leftPhotoUrl = uploaded.webViewLink;
+            if (key === 'right') links.rightPhotoUrl = uploaded.webViewLink;
+          })
+          .catch((e) => {
+            lastError = e;
+            console.warn(`Failed to upload ${key} photo to Google Drive`, e);
+          })
+      );
     }
   }
 
-  // Upload document attachment if present
   if (
     record.documentAttachment &&
     record.documentAttachment.dataUrl &&
     record.documentAttachment.dataUrl.startsWith('data:')
   ) {
     const docName = `${safeCode}_DOC_${record.documentAttachment.name}`;
-    try {
-      const uploadedDoc = await uploadFileToDrive(
+    uploadTasks.push(
+      uploadFileToDrive(
         accessToken,
         docName,
         record.documentAttachment.dataUrl,
         folderId,
         'BLS_Ambulance_Inspections_Media'
-      );
-      if (uploadedDoc.folderUrl) links.folderUrl = uploadedDoc.folderUrl;
-      if (uploadedDoc.folderId) links.folderId = uploadedDoc.folderId;
-      links.documentUrl = uploadedDoc.webViewLink;
-    } catch (e) {
-      console.warn('Failed to upload document attachment to Google Drive', e);
-    }
+      )
+        .then((uploadedDoc) => {
+          if (uploadedDoc.folderUrl) links.folderUrl = uploadedDoc.folderUrl;
+          if (uploadedDoc.folderId) links.folderId = uploadedDoc.folderId;
+          links.documentUrl = uploadedDoc.webViewLink;
+        })
+        .catch((e) => {
+          console.warn('Failed to upload document attachment to Google Drive', e);
+        })
+    );
+  }
+
+  if (uploadTasks.length > 0) {
+    await Promise.all(uploadTasks);
   }
 
   if (attemptedUploads > 0 && succeededUploads === 0 && lastError) {
@@ -338,7 +364,7 @@ export async function uploadInspectionMediaToDrive(
   return links;
 }
 
-// Upload damage photos (main and additional) to Google Drive
+// Upload damage photos (main and additional) to Google Drive IN PARALLEL
 export async function uploadDamagePhotosToDrive(
   accessToken: string,
   item: VehicleDamageItem
@@ -349,53 +375,65 @@ export async function uploadDamagePhotosToDrive(
   const safeId = item.id.slice(-6);
 
   let drivePhotoUrl: string | undefined;
-  const driveAdditionalPhotoUrls: string[] = [];
   let uploadError: any = null;
-
   let resolvedFolderUrl = folderUrl;
 
-  // 1. Upload main photo
+  const additionalSlots: Array<string | undefined> = new Array(item.additionalPhotos?.length || 0);
+  const uploadTasks: Promise<void>[] = [];
+
+  // 1. Main photo task
   if (item.photoUrl && item.photoUrl.startsWith('data:')) {
     const fileName = `${safeCode}_DAMAGE_${safePos}_${safeId}_MAIN.jpg`;
-    try {
-      const uploaded = await uploadFileToDrive(
+    uploadTasks.push(
+      uploadFileToDrive(
         accessToken,
         fileName,
         item.photoUrl,
         folderId,
         'BLS_Vehicle_Damage_Media'
-      );
-      drivePhotoUrl = uploaded.webViewLink;
-      if (uploaded.folderUrl) resolvedFolderUrl = uploaded.folderUrl;
-    } catch (e: any) {
-      console.warn('Failed to upload main damage photo to Google Drive:', e);
-      uploadError = e;
-    }
+      )
+        .then((uploaded) => {
+          drivePhotoUrl = uploaded.webViewLink;
+          if (uploaded.folderUrl) resolvedFolderUrl = uploaded.folderUrl;
+        })
+        .catch((e: any) => {
+          console.warn('Failed to upload main damage photo to Google Drive:', e);
+          uploadError = e;
+        })
+    );
   }
 
-  // 2. Upload additional photos
+  // 2. Additional photos tasks
   if (item.additionalPhotos && item.additionalPhotos.length > 0) {
-    for (let i = 0; i < item.additionalPhotos.length; i++) {
-      const pUrl = item.additionalPhotos[i];
+    item.additionalPhotos.forEach((pUrl, i) => {
       if (pUrl && pUrl.startsWith('data:')) {
         const fileName = `${safeCode}_DAMAGE_${safePos}_${safeId}_SUB${i + 1}.jpg`;
-        try {
-          const uploaded = await uploadFileToDrive(
+        uploadTasks.push(
+          uploadFileToDrive(
             accessToken,
             fileName,
             pUrl,
             folderId,
             'BLS_Vehicle_Damage_Media'
-          );
-          driveAdditionalPhotoUrls.push(uploaded.webViewLink);
-          if (uploaded.folderUrl) resolvedFolderUrl = uploaded.folderUrl;
-        } catch (e: any) {
-          console.warn(`Failed to upload sub-damage photo ${i + 1} to Google Drive:`, e);
-          if (!uploadError) uploadError = e;
-        }
+          )
+            .then((uploaded) => {
+              additionalSlots[i] = uploaded.webViewLink;
+              if (uploaded.folderUrl) resolvedFolderUrl = uploaded.folderUrl;
+            })
+            .catch((e: any) => {
+              console.warn(`Failed to upload sub-damage photo ${i + 1} to Google Drive:`, e);
+              if (!uploadError) uploadError = e;
+            })
+        );
       }
-    }
+    });
   }
+
+  if (uploadTasks.length > 0) {
+    await Promise.all(uploadTasks);
+  }
+
+  const driveAdditionalPhotoUrls = additionalSlots.filter((u): u is string => Boolean(u));
 
   if (!drivePhotoUrl && uploadError) {
     throw new Error(`ไม่สามารถอัปโหลดภาพรอยตัวรถไปยัง Google Drive ได้: ${uploadError.message || uploadError}`);
@@ -516,6 +554,66 @@ export async function findExistingInspectionSpreadsheet(
 export const MASTER_DB_FILENAME = 'BLS_SYSTEM_MASTER_DATABASE.json';
 
 /**
+ * Compacts already-uploaded base64 media in MasterDatabasePayload into Drive URLs
+ * so the backup JSON stays tiny (~30-100 KB instead of multi-MB) and uploads 10x faster.
+ */
+function compactMasterDbPayloadForUpload(payload: MasterDatabasePayload): MasterDatabasePayload {
+  const isLargeDataUri = (v?: string) => Boolean(v && v.startsWith('data:') && v.length > 2000);
+  const preferDrive = (raw?: string, driveUrl?: string) => {
+    if (isLargeDataUri(raw) && driveUrl) {
+      return toDisplayableDriveImageUrl(undefined, driveUrl) || driveUrl;
+    }
+    return raw || (driveUrl ? toDisplayableDriveImageUrl(undefined, driveUrl) || driveUrl : '');
+  };
+
+  return {
+    ...payload,
+    inspections: (payload.inspections || []).map((r) => ({
+      ...r,
+      photos: {
+        front: preferDrive(r.photos?.front, r.driveLinks?.frontPhotoUrl),
+        rear: preferDrive(r.photos?.rear, r.driveLinks?.rearPhotoUrl),
+        left: preferDrive(r.photos?.left, r.driveLinks?.leftPhotoUrl),
+        right: preferDrive(r.photos?.right, r.driveLinks?.rightPhotoUrl),
+      },
+      documentAttachment: r.documentAttachment
+        ? {
+            ...r.documentAttachment,
+            dataUrl:
+              isLargeDataUri(r.documentAttachment.dataUrl) && r.driveLinks?.documentUrl
+                ? r.driveLinks.documentUrl
+                : r.documentAttachment.dataUrl,
+          }
+        : undefined,
+    })),
+    vehicles: (payload.vehicles || []).map((v) =>
+      isLargeDataUri(v.imageUrl) && v.drivePhotoUrl
+        ? {
+            ...v,
+            imageUrl: toDisplayableDriveImageUrl(undefined, v.drivePhotoUrl) || v.drivePhotoUrl,
+          }
+        : v
+    ),
+    damageRecords: (payload.damageRecords || []).map((d) => ({
+      ...d,
+      photoUrl: preferDrive(d.photoUrl, d.drivePhotoUrl),
+      additionalPhotos: Array.isArray(d.additionalPhotos)
+        ? d.additionalPhotos.map((p, i) => preferDrive(p, d.driveAdditionalPhotoUrls?.[i]))
+        : d.additionalPhotos,
+    })),
+    fuelLogs: (payload.fuelLogs || []).map((f) =>
+      isLargeDataUri(f.receiptPhotoUrl) && f.receiptDriveUrl
+        ? {
+            ...f,
+            receiptPhotoUrl:
+              toDisplayableDriveImageUrl(undefined, f.receiptDriveUrl) || f.receiptDriveUrl,
+          }
+        : f
+    ),
+  };
+}
+
+/**
  * Saves or updates the centralized master database snapshot on Google Drive.
  * Keeps all records (vehicles, staff, inspections, damage, fuel) safely preserved on Google Drive.
  */
@@ -524,6 +622,8 @@ export async function saveMasterDatabaseToDrive(
   payload: MasterDatabasePayload
 ): Promise<{ fileId: string; modifiedTime: string }> {
   const rootFolderId = getActiveDriveFolderId();
+  const slimPayload = compactMasterDbPayloadForUpload(payload);
+
   if (!accessToken && getActiveAppsScriptUrl()) {
     const res = await callAppsScriptBridge<{
       ok: boolean;
@@ -531,7 +631,7 @@ export async function saveMasterDatabaseToDrive(
       modifiedTime: string;
     }>('saveMasterDb', {
       driveFolderId: rootFolderId,
-      payload,
+      payload: slimPayload,
     });
     return {
       fileId: res.fileId,
@@ -539,20 +639,24 @@ export async function saveMasterDatabaseToDrive(
     };
   }
 
-  const parentClause = rootFolderId ? ` and '${rootFolderId}' in parents` : '';
-  const query = `name = '${MASTER_DB_FILENAME}'${parentClause} and trashed = false`;
-  const searchRes = await fetch(
-    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&orderBy=modifiedTime desc&fields=files(id,name,modifiedTime)`,
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    }
-  );
+  const cacheKey = rootFolderId || 'root';
+  let existingFileId: string | null = masterDbFileIdCache.get(cacheKey) || null;
+  if (!existingFileId) {
+    const parentClause = rootFolderId ? ` and '${rootFolderId}' in parents` : '';
+    const query = `name = '${MASTER_DB_FILENAME}'${parentClause} and trashed = false`;
+    const searchRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&orderBy=modifiedTime desc&fields=files(id,name,modifiedTime)`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
 
-  let existingFileId: string | null = null;
-  if (searchRes.ok) {
-    const data = await searchRes.json();
-    if (data.files && data.files.length > 0) {
-      existingFileId = data.files[0].id;
+    if (searchRes.ok) {
+      const data = await searchRes.json();
+      if (data.files && data.files.length > 0) {
+        existingFileId = data.files[0].id;
+        if (existingFileId) masterDbFileIdCache.set(cacheKey, existingFileId);
+      }
     }
   }
 
@@ -569,7 +673,7 @@ export async function saveMasterDatabaseToDrive(
     metadata.parents = [rootFolderId];
   }
 
-  const jsonString = JSON.stringify(payload, null, 2);
+  const jsonString = JSON.stringify(slimPayload);
   const multipartBody =
     delimiter +
     'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
@@ -595,11 +699,17 @@ export async function saveMasterDatabaseToDrive(
   });
 
   if (!res.ok) {
+    if (existingFileId && res.status === 404) {
+      masterDbFileIdCache.delete(cacheKey);
+    }
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error?.message || 'ไม่สามารถบันทึกฐานข้อมูลลง Google Drive ได้');
   }
 
   const result = await res.json();
+  if (result.id) {
+    masterDbFileIdCache.set(cacheKey, result.id);
+  }
   return {
     fileId: result.id,
     modifiedTime: result.modifiedTime || new Date().toISOString(),
@@ -693,6 +803,11 @@ function normalizeMasterDbPlates(rawData: any): MasterDatabasePayload {
     equipmentRequisitions: Array.isArray(rawData.equipmentRequisitions)
       ? rawData.equipmentRequisitions.map(fixPlate)
       : [],
+    shiftSwaps: Array.isArray(rawData.shiftSwaps) ? rawData.shiftSwaps : [],
+    printedRecords:
+      rawData.printedRecords && typeof rawData.printedRecords === 'object'
+        ? rawData.printedRecords
+        : undefined,
     spreadsheetId: rawData.spreadsheetId,
     spreadsheetUrl: rawData.spreadsheetUrl,
     lastSyncedAt: rawData.lastSyncedAt || new Date().toLocaleString('th-TH'),

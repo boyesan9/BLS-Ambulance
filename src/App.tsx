@@ -12,6 +12,8 @@ import {
   EquipmentInspectionRecord,
   EquipmentRequisitionRecord,
   EquipmentRequisitionStatus,
+  ShiftSwapRecord,
+  ShiftSwapStatus,
   PrintRecordMeta,
 } from './types';
 import {
@@ -51,6 +53,10 @@ import {
   saveEquipmentRequisition,
   saveAllEquipmentRequisitions,
   deleteEquipmentRequisition,
+  getStoredShiftSwaps,
+  saveShiftSwap,
+  saveAllShiftSwaps,
+  deleteShiftSwap,
   getStoredPrintedRecords,
   savePrintedRecords,
   markRecordsAsPrinted,
@@ -62,6 +68,11 @@ import { Footer } from './components/Footer';
 import { InspectionForm } from './components/InspectionForm';
 import { EquipmentChecklistView } from './components/EquipmentChecklistView';
 import { EquipmentRequisitionView } from './components/EquipmentRequisitionView';
+import {
+  ShiftSwapView,
+  ShiftSwapPrintStandalonePage,
+  decodeShiftSwapFromCurrentUrl,
+} from './components/ShiftSwapView';
 import { AdminDashboard } from './components/AdminDashboard';
 import { VehicleDamageView } from './components/VehicleDamageView';
 import { FuelLogView } from './components/FuelLogView';
@@ -98,6 +109,7 @@ import {
   pullEquipmentInspectionsFromSheet,
   appendRequisitionToSheet,
   syncRequisitionsToSheet,
+  syncShiftSwapsToSheet,
   syncPrintHistoryToSheet,
 } from './services/googleSheets';
 import {
@@ -119,7 +131,7 @@ import { getActiveSpreadsheetId, hasNoLoginBridge } from './services/googleBridg
 import { User } from 'firebase/auth';
 import { CheckCircle2, AlertCircle, ExternalLink, Copy } from 'lucide-react';
 
-export default function App() {
+function MainApp() {
   const [currentUser, setCurrentUserState] = useState<UserProfile | null>(() => getCurrentUser());
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => !getLoggedOutFlag());
   const [currentView, setCurrentView] = useState<AppViewMode>(() => {
@@ -140,6 +152,7 @@ export default function App() {
   const [equipmentRequisitions, setEquipmentRequisitions] = useState<EquipmentRequisitionRecord[]>(() =>
     getStoredEquipmentRequisitions()
   );
+  const [shiftSwaps, setShiftSwaps] = useState<ShiftSwapRecord[]>(() => getStoredShiftSwaps());
   const [printedRecords, setPrintedRecords] = useState<Record<string, PrintRecordMeta>>(() =>
     getStoredPrintedRecords()
   );
@@ -508,6 +521,7 @@ export default function App() {
     equipmentInspections?: EquipmentInspectionRecord[];
     exactEquipmentItemIds?: string[];
     equipmentRequisitions?: EquipmentRequisitionRecord[];
+    shiftSwaps?: ShiftSwapRecord[];
     printedRecords?: Record<string, PrintRecordMeta>;
   }) => {
     if (data.vehicles) {
@@ -588,6 +602,10 @@ export default function App() {
       setEquipmentRequisitions(reconciledReq);
       saveAllEquipmentRequisitions(reconciledReq);
     }
+    if (data.shiftSwaps) {
+      setShiftSwaps(data.shiftSwaps);
+      saveAllShiftSwaps(data.shiftSwaps);
+    }
     if (data.printedRecords && Object.keys(data.printedRecords).length > 0) {
       const mergedPrinted = mergePrintedRecords(getStoredPrintedRecords(), data.printedRecords);
       savePrintedRecords(mergedPrinted);
@@ -597,12 +615,24 @@ export default function App() {
     setToastNotification({
       type: 'success',
       title: 'ดึงข้อมูลคืน (Sync Back) สำเร็จทุกฟังก์ชัน',
-      message: `กู้คืนข้อมูลครบถ้วนจาก Google Sheets (ตรวจสภาพ ${data.inspections?.length ?? data.inspectionsCount ?? 0} รายการ, อุปกรณ์ BLS ${data.equipmentInspections?.length || 0} รายการ, เบิกอุปกรณ์ ${data.equipmentRequisitions?.length || 0} ใบเบิก, รถ ${data.vehicles?.length || 0} คัน, เจ้าหน้าที่ ${data.staffList?.length || 0} คน, รอยรอบตัวรถ ${data.damageRecords?.length || 0} จุด, ประวัติน้ำมัน ${data.fuelLogs?.length || 0} รายการ)`,
+      message: `กู้คืนข้อมูลครบถ้วนจาก Google Sheets (ตรวจสภาพ ${data.inspections?.length ?? data.inspectionsCount ?? 0} รายการ, อุปกรณ์ BLS ${data.equipmentInspections?.length || 0} รายการ, เบิกอุปกรณ์ ${data.equipmentRequisitions?.length || 0} ใบเบิก, เปลี่ยนเวร ${data.shiftSwaps?.length || 0} ใบ, รถ ${data.vehicles?.length || 0} คัน, เจ้าหน้าที่ ${data.staffList?.length || 0} คน, รอยรอบตัวรถ ${data.damageRecords?.length || 0} จุด, ประวัติน้ำมัน ${data.fuelLogs?.length || 0} รายการ)`,
     });
   };
 
-  // Helper to persist current system snapshot into Google Drive master database
+  // Single-flight coalescing refs so rapid consecutive saves never stack redundant Drive/Sheets backups
+  const snapshotInFlightRef = useRef(false);
+  const snapshotPendingTokenRef = useRef<string | null | undefined>(undefined);
+  const snapshotNeedsRerunRef = useRef(false);
+
+  // Helper to persist current system snapshot into Google Drive master database & print history tab
   const saveCurrentDatabaseSnapshotToDrive = async (token?: string | null) => {
+    if (snapshotInFlightRef.current) {
+      snapshotNeedsRerunRef.current = true;
+      if (token) snapshotPendingTokenRef.current = token;
+      return;
+    }
+
+    snapshotInFlightRef.current = true;
     try {
       const activeToken = token || (await getAccessToken()) || '';
       if (!activeToken && !hasNoLoginBridge()) return;
@@ -612,6 +642,7 @@ export default function App() {
       const latestDmg = getStoredDamageRecords();
       const latestEq = getStoredEquipmentInspections();
       const latestReq = getStoredEquipmentRequisitions();
+      const latestSwaps = getStoredShiftSwaps();
       const latestPrinted = getStoredPrintedRecords();
       const payload: MasterDatabasePayload = {
         inspections: fullInspections,
@@ -621,6 +652,7 @@ export default function App() {
         fuelLogs: getStoredFuelLogs(),
         equipmentInspections: latestEq,
         equipmentRequisitions: latestReq,
+        shiftSwaps: latestSwaps,
         printedRecords: latestPrinted,
         spreadsheetId,
         spreadsheetUrl:
@@ -639,6 +671,7 @@ export default function App() {
               inspections: fullInspections,
               equipmentInspections: latestEq,
               equipmentRequisitions: latestReq,
+              shiftSwaps: latestSwaps,
               damageRecords: latestDmg,
               printedRecords: latestPrinted,
             },
@@ -650,6 +683,14 @@ export default function App() {
       await Promise.allSettled(tasks);
     } catch (err) {
       console.warn('Google Drive master database backup warning:', err);
+    } finally {
+      snapshotInFlightRef.current = false;
+      if (snapshotNeedsRerunRef.current) {
+        snapshotNeedsRerunRef.current = false;
+        const nextToken = snapshotPendingTokenRef.current;
+        snapshotPendingTokenRef.current = undefined;
+        void saveCurrentDatabaseSnapshotToDrive(nextToken);
+      }
     }
   };
 
@@ -752,6 +793,19 @@ export default function App() {
               setEquipmentRequisitions(driveData.equipmentRequisitions);
               saveAllEquipmentRequisitions(driveData.equipmentRequisitions);
             }
+            if (driveData.shiftSwaps) {
+              const localSwaps = getStoredShiftSwaps();
+              const driveSwapIds = new Set(driveData.shiftSwaps.map((s) => s.id));
+              const mergedDriveSwaps = [...driveData.shiftSwaps];
+              for (const loc of localSwaps) {
+                if (!driveSwapIds.has(loc.id) && loc.googleSheetsSyncStatus !== 'synced') {
+                  mergedDriveSwaps.unshift(loc);
+                }
+              }
+              mergedDriveSwaps.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+              setShiftSwaps(mergedDriveSwaps);
+              saveAllShiftSwaps(mergedDriveSwaps);
+            }
             if (driveData.printedRecords) {
               const mergedPrinted = mergePrintedRecords(
                 getStoredPrintedRecords(),
@@ -763,7 +817,7 @@ export default function App() {
             if (driveData.spreadsheetId && !resolvedSheetId) {
               resolvedSheetId = driveData.spreadsheetId;
             }
-            driveStats = `(ตรวจสภาพ ${driveData.inspections?.length || 0} รายการ, อุปกรณ์ BLS ${driveData.equipmentInspections?.length || 0} รายการ, เบิกอุปกรณ์ ${driveData.equipmentRequisitions?.length || 0} ใบเบิก, รถ ${driveData.vehicles?.length || 0} คัน, รอยตัวรถ ${driveData.damageRecords?.length || 0} จุด, น้ำมัน ${driveData.fuelLogs?.length || 0} รายการ)`;
+            driveStats = `(ตรวจสภาพ ${driveData.inspections?.length || 0} รายการ, อุปกรณ์ BLS ${driveData.equipmentInspections?.length || 0} รายการ, เบิกอุปกรณ์ ${driveData.equipmentRequisitions?.length || 0} ใบเบิก, เปลี่ยนเวร ${driveData.shiftSwaps?.length || 0} ใบ, รถ ${driveData.vehicles?.length || 0} คัน, รอยตัวรถ ${driveData.damageRecords?.length || 0} จุด, น้ำมัน ${driveData.fuelLogs?.length || 0} รายการ)`;
           }
         } catch (driveErr) {
           console.warn('Phase 1 (Google Drive Load) warning:', driveErr);
@@ -805,6 +859,7 @@ export default function App() {
             pulled.fuelLogs.length +
             pulled.equipmentInspections.length +
             pulled.equipmentRequisitions.length +
+            pulled.shiftSwaps.length +
             Object.keys(pulled.printedRecords || {}).length;
 
           // ป้องกันการล้างข้อมูลในเครื่องหากชีตยังไม่ถูกแชร์หรือยังไม่มีข้อมูลเริ่มต้น
@@ -940,6 +995,20 @@ export default function App() {
               saveAllEquipmentRequisitions(reconciledReq);
             }
 
+            if (pulled.shiftSwaps.length > 0 || (driveLoaded && (activeToken || bridgeActive))) {
+              const currentSwaps = getStoredShiftSwaps();
+              const sheetSwapIds = new Set(pulled.shiftSwaps.map((s) => s.id));
+              const reconciledSwaps = [...pulled.shiftSwaps];
+              for (const loc of currentSwaps) {
+                if (!sheetSwapIds.has(loc.id) && loc.googleSheetsSyncStatus !== 'synced') {
+                  reconciledSwaps.unshift(loc);
+                }
+              }
+              reconciledSwaps.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+              setShiftSwaps(reconciledSwaps);
+              saveAllShiftSwaps(reconciledSwaps);
+            }
+
             const mergedPrinted = mergePrintedRecords(
               getStoredPrintedRecords(),
               pulled.printedRecords || {}
@@ -963,7 +1032,8 @@ export default function App() {
             const latestFuel = getStoredFuelLogs();
             const latestEq = getStoredEquipmentInspections();
             const latestReq = getStoredEquipmentRequisitions();
-            driveStats = `(ตรวจสภาพ ${finalInspections.length} รายการ, อุปกรณ์ BLS ${latestEq.length} รายการ, เบิกอุปกรณ์ ${latestReq.length} ใบเบิก, รถ ${latestVehs.length} คัน, รอยตัวรถ ${latestDmg.length} จุด, น้ำมัน ${latestFuel.length} รายการ)`;
+            const latestSwaps = getStoredShiftSwaps();
+            driveStats = `(ตรวจสภาพ ${finalInspections.length} รายการ, อุปกรณ์ BLS ${latestEq.length} รายการ, เบิกอุปกรณ์ ${latestReq.length} ใบเบิก, เปลี่ยนเวร ${latestSwaps.length} ใบ, รถ ${latestVehs.length} คัน, รอยตัวรถ ${latestDmg.length} จุด, น้ำมัน ${latestFuel.length} รายการ)`;
 
             if (activeToken || bridgeActive) {
               const snapshotPayload: MasterDatabasePayload = {
@@ -974,6 +1044,7 @@ export default function App() {
                 fuelLogs: latestFuel,
                 equipmentInspections: latestEq,
                 equipmentRequisitions: latestReq,
+                shiftSwaps: latestSwaps,
                 printedRecords: mergedPrinted,
                 spreadsheetId: resolvedSheetId,
                 spreadsheetUrl: updatedConf.spreadsheetUrl,
@@ -987,6 +1058,7 @@ export default function App() {
                 finalInspections.length +
                 latestEq.length +
                 latestReq.length +
+                latestSwaps.length +
                 latestDmg.length;
               if (pulled.printHistoryRowCount === 0 && printableTotal > 0) {
                 syncPrintHistoryToSheet(
@@ -995,6 +1067,7 @@ export default function App() {
                     inspections: finalInspections,
                     equipmentInspections: latestEq,
                     equipmentRequisitions: latestReq,
+                    shiftSwaps: latestSwaps,
                     damageRecords: latestDmg,
                     printedRecords: mergedPrinted,
                   },
@@ -1462,7 +1535,7 @@ export default function App() {
       if (sheetId) {
         await syncInspectionsToSheet(sheetId, latestInspections, activeToken);
       }
-      await saveCurrentDatabaseSnapshotToDrive(activeToken);
+      void saveCurrentDatabaseSnapshotToDrive(activeToken);
 
       setToastNotification({
         type: 'success',
@@ -1581,6 +1654,7 @@ export default function App() {
     setFuelLogs([]);
     setEquipmentInspections([]);
     setEquipmentRequisitions([]);
+    setShiftSwaps([]);
     setSelectedRecordDetail(null);
 
     await loadDataFromDriveBeforeSheets(true);
@@ -1688,7 +1762,7 @@ export default function App() {
     setVehicles(list);
     saveVehicles(list);
 
-    // 3. Auto-sync fleet mirror to Google Sheets & Google Drive Master DB
+    // 3. Auto-sync fleet mirror to Google Sheets & background Google Drive Master DB
     if (canWriteCloud && spreadsheetId) {
       try {
         await syncVehiclesToSheet(spreadsheetId, list, activeToken);
@@ -1698,7 +1772,7 @@ export default function App() {
         apiActivationUrl = apiActivationUrl || formatted.activationUrl;
         syncErrors.push(`Google Sheets: ${formatted.message}`);
       }
-      await saveCurrentDatabaseSnapshotToDrive(activeToken);
+      void saveCurrentDatabaseSnapshotToDrive(activeToken);
     }
 
     logSystemActivityAndSyncSheets(
@@ -1747,7 +1821,7 @@ export default function App() {
         if (spreadsheetId) {
           await syncVehiclesToSheet(spreadsheetId, filtered, token || '');
         }
-        await saveCurrentDatabaseSnapshotToDrive(token || '');
+        void saveCurrentDatabaseSnapshotToDrive(token || '');
       } catch (err: any) {
         console.warn('Delete vehicle cloud sync warning:', err?.message || err);
         const formatted = formatGoogleApiError(err?.message || 'ไม่สามารถลบข้อมูลรถจาก Google Sheets ได้', 'Google Sheets API');
@@ -1788,7 +1862,7 @@ export default function App() {
         if (spreadsheetId) {
           await syncVehiclesToSheet(spreadsheetId, list, token || '');
         }
-        await saveCurrentDatabaseSnapshotToDrive(token || '');
+        void saveCurrentDatabaseSnapshotToDrive(token || '');
       } catch (err: any) {
         console.warn('Update vehicle status cloud sync warning:', err?.message || err);
         const formatted = formatGoogleApiError(err?.message || 'ไม่สามารถอัปเดต Google Sheets ได้', 'Google Sheets API');
@@ -1840,7 +1914,7 @@ export default function App() {
       } catch (err: any) {
         syncErrors.push(`Google Sheets: ${err.message || 'ซิงค์ไม่สำเร็จ'}`);
       }
-      await saveCurrentDatabaseSnapshotToDrive(activeToken);
+      void saveCurrentDatabaseSnapshotToDrive(activeToken);
     }
 
     logSystemActivityAndSyncSheets(
@@ -1879,7 +1953,7 @@ export default function App() {
         if (spreadsheetId) {
           await syncStaffToSheet(spreadsheetId, filtered, token || '');
         }
-        await saveCurrentDatabaseSnapshotToDrive(token || '');
+        void saveCurrentDatabaseSnapshotToDrive(token || '');
       } catch (err: any) {
         console.warn('Delete staff cloud sync warning:', err?.message || err);
         const formatted = formatGoogleApiError(err?.message || 'ไม่สามารถอัปเดต Google Sheets ได้', 'Google Sheets API');
@@ -2078,13 +2152,13 @@ export default function App() {
     const updated = saveDamageRecord(itemToSave);
     setDamageRecords(updated);
 
-    // Auto-sync entire damage records table to Google Sheets & Google Drive Master DB
+    // Auto-sync entire damage records table to Google Sheets & background Google Drive Master DB
     if (canWriteCloud && spreadsheetId) {
       try {
         await syncDamageToSheet(spreadsheetId, updated, activeToken);
-        await saveCurrentDatabaseSnapshotToDrive(activeToken);
         syncSucceeded = true;
         itemToSave.googleSheetsSyncStatus = 'synced';
+        void saveCurrentDatabaseSnapshotToDrive(activeToken);
       } catch (sheetErr: any) {
         console.warn('Google Sheets damage sync warning:', sheetErr?.message || sheetErr);
         const formatted = formatGoogleApiError(sheetErr?.message || 'บันทึกลงตารางไม่สำเร็จ', 'Google Sheets API');
@@ -2144,7 +2218,7 @@ export default function App() {
     if ((token || bridgeActive) && spreadsheetId) {
       try {
         await syncDamageToSheet(spreadsheetId, updated, token || '');
-        await saveCurrentDatabaseSnapshotToDrive(token || '');
+        void saveCurrentDatabaseSnapshotToDrive(token || '');
       } catch (err: any) {
         console.warn('Delete damage sheet sync warning:', err?.message || err);
         if (isAdmin) {
@@ -2189,7 +2263,7 @@ export default function App() {
     if ((token || bridgeActive) && spreadsheetId) {
       try {
         await syncDamageToSheet(spreadsheetId, updated, token || '');
-        await saveCurrentDatabaseSnapshotToDrive(token || '');
+        void saveCurrentDatabaseSnapshotToDrive(token || '');
       } catch (err: any) {
         console.warn('Update damage status sheet sync warning:', err?.message || err);
         if (isAdmin) {
@@ -2257,18 +2331,6 @@ export default function App() {
           syncErrors.push(`Google Drive: ${formatted.message}`);
         }
       }
-
-      // 2. Append to Google Sheets Tab 'ประวัติการเติมน้ำมัน_BLS'
-      try {
-        await appendFuelLogToSheet(spreadsheetId, logToSave, activeToken);
-        syncSucceeded = true;
-        logToSave.googleSheetsSyncStatus = 'synced';
-      } catch (sheetErr: any) {
-        console.warn('Google Sheets fuel append warning:', sheetErr?.message || sheetErr);
-        const formatted = formatGoogleApiError(sheetErr?.message || 'บันทึกแถวไม่สำเร็จ', 'Google Sheets API');
-        apiActivationUrl = apiActivationUrl || formatted.activationUrl;
-        syncErrors.push(`Google Sheets: ${formatted.message}`);
-      }
     }
 
     const updated = saveFuelLog(logToSave);
@@ -2292,12 +2354,21 @@ export default function App() {
       }
     }
 
-    // Auto-sync entire fuel logs list to Google Sheets & Drive Master DB
+    // Single authoritative sync of recalculated fuel logs to Google Sheets (eliminates double write) + background Drive backup
     if (canWriteCloud && spreadsheetId) {
-      syncFuelLogsToSheet(spreadsheetId, updated, activeToken).catch((err) => {
-        console.warn('Fuel logs mirror sync warning:', err);
-      });
-      saveCurrentDatabaseSnapshotToDrive(activeToken);
+      try {
+        await syncFuelLogsToSheet(spreadsheetId, updated, activeToken);
+        syncSucceeded = true;
+        logToSave.googleSheetsSyncStatus = 'synced';
+        const syncedList = saveFuelLog(logToSave);
+        setFuelLogs(syncedList);
+      } catch (sheetErr: any) {
+        console.warn('Google Sheets fuel sync warning:', sheetErr?.message || sheetErr);
+        const formatted = formatGoogleApiError(sheetErr?.message || 'บันทึกแถวไม่สำเร็จ', 'Google Sheets API');
+        apiActivationUrl = apiActivationUrl || formatted.activationUrl;
+        syncErrors.push(`Google Sheets: ${formatted.message}`);
+      }
+      void saveCurrentDatabaseSnapshotToDrive(activeToken);
     }
 
     const savedRec = updated.find((f) => f.id === logToSave.id) || logToSave;
@@ -2368,7 +2439,7 @@ export default function App() {
     if ((token || bridgeActive) && spreadsheetId) {
       try {
         await syncFuelLogsToSheet(spreadsheetId, updated, token || '');
-        await saveCurrentDatabaseSnapshotToDrive(token || '');
+        void saveCurrentDatabaseSnapshotToDrive(token || '');
       } catch (err: any) {
         console.warn('Delete fuel log sheet sync warning:', err?.message || err);
         const formatted = formatGoogleApiError(err?.message || 'ไม่สามารถลบข้อมูลจาก Google Sheets ได้', 'Google Sheets API');
@@ -2450,7 +2521,7 @@ export default function App() {
             setEquipmentInspections(updated);
           }
 
-          await saveCurrentDatabaseSnapshotToDrive(activeToken);
+          void saveCurrentDatabaseSnapshotToDrive(activeToken);
         } catch (sheetErr: any) {
           const formatted = formatGoogleApiError(sheetErr?.message || 'บันทึกลงตารางไม่สำเร็จ', 'Google Sheets API');
           apiActivationUrl = formatted.activationUrl;
@@ -2535,7 +2606,7 @@ export default function App() {
           console.warn('Pre-delete equipment pull warning:', prePullErr);
         }
         await syncEquipmentInspectionsToSheet(spreadsheetId, finalList, activeToken);
-        await saveCurrentDatabaseSnapshotToDrive(activeToken);
+        void saveCurrentDatabaseSnapshotToDrive(activeToken);
       } catch (err: any) {
         console.warn('Delete equipment inspection sync warning:', err?.message || err);
       }
@@ -2575,13 +2646,15 @@ export default function App() {
 
       if (canWriteCloud && spreadsheetId) {
         try {
-          await appendRequisitionToSheet(spreadsheetId, recordToSave, activeToken);
           recordToSave.googleSheetsSyncStatus = 'synced';
           const updated = saveEquipmentRequisition(recordToSave);
           setEquipmentRequisitions(updated);
-          await syncRequisitionsToSheet(spreadsheetId, updated, activeToken).catch(console.warn);
-          await saveCurrentDatabaseSnapshotToDrive(activeToken);
+          await syncRequisitionsToSheet(spreadsheetId, updated, activeToken);
+          void saveCurrentDatabaseSnapshotToDrive(activeToken);
         } catch (sheetErr: any) {
+          recordToSave.googleSheetsSyncStatus = 'pending';
+          const fallbackList = saveEquipmentRequisition(recordToSave);
+          setEquipmentRequisitions(fallbackList);
           const formatted = formatGoogleApiError(sheetErr?.message || 'บันทึกลงตารางไม่สำเร็จ', 'Google Sheets API');
           apiActivationUrl = formatted.activationUrl;
           syncErrors.push(`Google Sheets: ${formatted.message}`);
@@ -2663,7 +2736,7 @@ export default function App() {
     if ((token || bridgeActive) && spreadsheetId) {
       try {
         await syncRequisitionsToSheet(spreadsheetId, updated, token || '');
-        await saveCurrentDatabaseSnapshotToDrive(token || '');
+        void saveCurrentDatabaseSnapshotToDrive(token || '');
       } catch (err: any) {
         console.warn('Update requisition status sync warning:', err?.message || err);
       }
@@ -2696,7 +2769,7 @@ export default function App() {
     if ((token || bridgeActive) && spreadsheetId) {
       try {
         await syncRequisitionsToSheet(spreadsheetId, updated, token || '');
-        await saveCurrentDatabaseSnapshotToDrive(token || '');
+        void saveCurrentDatabaseSnapshotToDrive(token || '');
       } catch (err: any) {
         console.warn('Delete requisition sync warning:', err?.message || err);
       }
@@ -2713,6 +2786,165 @@ export default function App() {
       type: 'info',
       title: 'ลบใบเบิกอุปกรณ์แล้ว',
       message: 'ลบรายการใบเบิกอุปกรณ์ออกจากระบบเรียบร้อยแล้ว',
+    });
+  };
+
+  // Shift Swap handlers (แบบเปลี่ยนเวรปฏิบัติงาน)
+  const [isSubmittingShiftSwap, setIsSubmittingShiftSwap] = useState(false);
+
+  const handleSaveShiftSwap = async (record: ShiftSwapRecord) => {
+    setIsSubmittingShiftSwap(true);
+    try {
+      let recordToSave = { ...record };
+      const preSaved = saveShiftSwap(recordToSave);
+      setShiftSwaps(preSaved);
+
+      const isAdmin = currentUser?.role === 'admin';
+      const syncErrors: string[] = [];
+      let apiActivationUrl: string | undefined;
+
+      const { token, spreadsheetId, bridgeActive } = await ensureTokenAndSheet(false);
+      const activeToken = token || '';
+      const canWriteCloud = Boolean((activeToken || bridgeActive) && spreadsheetId);
+
+      if (canWriteCloud && spreadsheetId) {
+        try {
+          recordToSave.googleSheetsSyncStatus = 'synced';
+          const updated = saveShiftSwap(recordToSave);
+          setShiftSwaps(updated);
+          await syncShiftSwapsToSheet(spreadsheetId, updated, activeToken);
+          void saveCurrentDatabaseSnapshotToDrive(activeToken);
+        } catch (sheetErr: any) {
+          recordToSave.googleSheetsSyncStatus = 'pending';
+          const fallbackList = saveShiftSwap(recordToSave);
+          setShiftSwaps(fallbackList);
+          const formatted = formatGoogleApiError(
+            sheetErr?.message || 'บันทึกลงตารางไม่สำเร็จ',
+            'Google Sheets API'
+          );
+          apiActivationUrl = formatted.activationUrl;
+          syncErrors.push(`Google Sheets: ${formatted.message}`);
+        }
+      }
+
+      logSystemActivityAndSyncSheets(
+        'บันทึกแบบเปลี่ยนเวรปฏิบัติงาน',
+        'แบบเปลี่ยนเวรปฏิบัติงาน',
+        `${record.swapNo} · ${record.requesterName} → ${record.substituteName}`,
+        `เปลี่ยนเวรวันที่ ${record.originalDay} ${record.originalMonth} ${record.originalYear} เป็น ${record.swapDay} ${record.swapMonth} ${record.swapYear}`
+      );
+
+      if (!isAdmin) {
+        setToastNotification({
+          type: 'success',
+          title: 'บันทึกแบบเปลี่ยนเวรสำเร็จ!',
+          message: `บันทึกแบบเปลี่ยนเวร ${record.swapNo} (${record.requesterName} → ${record.substituteName}) เรียบร้อยแล้ว`,
+        });
+      } else if (syncErrors.length > 0) {
+        setToastNotification({
+          type: 'error',
+          title: 'บันทึกในเครื่องแล้ว แต่ซิงค์ Cloud ขัดข้อง',
+          message: `บันทึกแบบเปลี่ยนเวร ${record.swapNo} แล้ว แต่ ${syncErrors.join(' | ')}`,
+          linkUrl: apiActivationUrl || googleSheetsConfig.spreadsheetUrl,
+          linkText: apiActivationUrl ? 'เปิดหน้าเปิดใช้งาน API ใน Google Cloud' : 'ตรวจสอบการเชื่อมต่อ Google',
+        });
+      } else if (canWriteCloud) {
+        setToastNotification({
+          type: 'success',
+          title: 'บันทึกแบบเปลี่ยนเวรและซิงค์ครบถ้วน!',
+          message: `บันทึกแบบเปลี่ยนเวร ${record.swapNo} ลง Google Sheets & Google Drive เรียบร้อยแล้ว`,
+          linkUrl: googleSheetsConfig.spreadsheetUrl,
+          linkText: 'เปิดดูใน Google Sheets',
+        });
+      } else {
+        setToastNotification({
+          type: 'success',
+          title: 'บันทึกแบบเปลี่ยนเวรสำเร็จ!',
+          message: `บันทึกแบบเปลี่ยนเวร ${record.swapNo} เรียบร้อยแล้ว`,
+        });
+      }
+    } catch (err: any) {
+      setToastNotification({
+        type: 'error',
+        title: 'เกิดข้อผิดพลาดในการบันทึกแบบเปลี่ยนเวร',
+        message: err?.message || 'ไม่สามารถบันทึกแบบเปลี่ยนเวรได้',
+      });
+    } finally {
+      setIsSubmittingShiftSwap(false);
+    }
+  };
+
+  const handleUpdateShiftSwapStatus = async (id: string, status: ShiftSwapStatus) => {
+    const isAdmin = currentUser?.role === 'admin';
+    if (!isAdmin) return;
+    const target = shiftSwaps.find((r) => r.id === id);
+    if (!target) return;
+
+    const nowText = new Date().toLocaleString('th-TH');
+    const updatedItem: ShiftSwapRecord = {
+      ...target,
+      status,
+      approvedBy: currentUser.name,
+      approvedAt: nowText,
+    };
+
+    const updated = saveShiftSwap(updatedItem);
+    setShiftSwaps(updated);
+
+    const { token, spreadsheetId, bridgeActive } = await ensureTokenAndSheet(false);
+    if ((token || bridgeActive) && spreadsheetId) {
+      try {
+        await syncShiftSwapsToSheet(spreadsheetId, updated, token || '');
+        void saveCurrentDatabaseSnapshotToDrive(token || '');
+      } catch (err: any) {
+        console.warn('Update shift swap status sync warning:', err?.message || err);
+      }
+    }
+
+    const statusText =
+      status === 'approved' ? 'อนุญาต' : status === 'rejected' ? 'ไม่อนุญาต' : 'รอพิจารณา';
+    logSystemActivityAndSyncSheets(
+      'อัปเดตสถานะแบบเปลี่ยนเวร',
+      'แบบเปลี่ยนเวรปฏิบัติงาน',
+      `${target.swapNo} (${target.requesterName} → ${target.substituteName})`,
+      `เปลี่ยนสถานะเป็น: ${statusText}`
+    );
+
+    setToastNotification({
+      type: 'success',
+      title: 'อัปเดตสถานะแบบเปลี่ยนเวรแล้ว',
+      message: `แบบเปลี่ยนเวร ${target.swapNo} เปลี่ยนสถานะเป็น "${statusText}" เรียบร้อยแล้ว`,
+    });
+  };
+
+  const handleDeleteShiftSwap = async (id: string) => {
+    const isAdmin = currentUser?.role === 'admin';
+    if (!isAdmin) return;
+    const target = shiftSwaps.find((r) => r.id === id);
+    const updated = deleteShiftSwap(id);
+    setShiftSwaps(updated);
+
+    const { token, spreadsheetId, bridgeActive } = await ensureTokenAndSheet(false);
+    if ((token || bridgeActive) && spreadsheetId) {
+      try {
+        await syncShiftSwapsToSheet(spreadsheetId, updated, token || '');
+        void saveCurrentDatabaseSnapshotToDrive(token || '');
+      } catch (err: any) {
+        console.warn('Delete shift swap sync warning:', err?.message || err);
+      }
+    }
+
+    logSystemActivityAndSyncSheets(
+      'ลบประวัติแบบเปลี่ยนเวร',
+      'แบบเปลี่ยนเวรปฏิบัติงาน',
+      target ? `${target.swapNo} (${target.requesterName} → ${target.substituteName})` : id,
+      'ลบแบบเปลี่ยนเวรปฏิบัติงานออกจากระบบ'
+    );
+
+    setToastNotification({
+      type: 'info',
+      title: 'ลบแบบเปลี่ยนเวรแล้ว',
+      message: 'ลบรายการแบบเปลี่ยนเวรปฏิบัติงานออกจากระบบเรียบร้อยแล้ว',
     });
   };
 
@@ -2902,6 +3134,22 @@ export default function App() {
           />
         )}
 
+        {currentView === 'shift_swap' && (
+          <ShiftSwapView
+            currentUser={currentUser}
+            staffList={staffList}
+            records={shiftSwaps}
+            onSaveRecord={handleSaveShiftSwap}
+            onUpdateStatus={handleUpdateShiftSwapStatus}
+            onDeleteRecord={handleDeleteShiftSwap}
+            isSubmitting={isSubmittingShiftSwap}
+            printedRecords={printedRecords}
+            onMarkPrinted={(ids, label) =>
+              handleMarkPrinted(ids, 'แบบเปลี่ยนเวรปฏิบัติงาน', label)
+            }
+          />
+        )}
+
         {(currentView === 'dashboard' ||
           (currentView === 'form' && currentUser.role === 'executive')) && (
           <AdminDashboard
@@ -2942,6 +3190,7 @@ export default function App() {
             onClearAllSystemData={handleClearAllSystemData}
             equipmentInspections={equipmentInspections}
             equipmentRequisitions={equipmentRequisitions}
+            shiftSwaps={shiftSwaps}
             damageRecords={damageRecords}
             fuelLogs={fuelLogs}
             printedRecords={printedRecords}
@@ -3056,6 +3305,7 @@ export default function App() {
           fuelLogs={fuelLogs}
           equipmentInspections={equipmentInspections}
           equipmentRequisitions={equipmentRequisitions}
+          shiftSwaps={shiftSwaps}
           onSyncBackData={handleSyncBackData}
         />
       )}
@@ -3155,3 +3405,16 @@ export default function App() {
     </div>
   );
 }
+
+export default function App() {
+  const [standalonePrintSwap] = useState<ShiftSwapRecord | null>(() =>
+    decodeShiftSwapFromCurrentUrl(getStoredShiftSwaps())
+  );
+
+  if (standalonePrintSwap) {
+    return <ShiftSwapPrintStandalonePage record={standalonePrintSwap} />;
+  }
+
+  return <MainApp />;
+}
+

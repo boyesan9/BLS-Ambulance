@@ -22,9 +22,10 @@ import {
   PackageCheck,
   PackagePlus,
   Briefcase,
+  ArrowLeftRight,
 } from 'lucide-react';
 
-export type AppViewMode = 'form' | 'equipment' | 'requisition' | 'dashboard' | 'damage' | 'fuel';
+export type AppViewMode = 'form' | 'equipment' | 'requisition' | 'shift_swap' | 'dashboard' | 'damage' | 'fuel';
 
 interface NavbarProps {
   currentUser: UserProfile;
@@ -81,6 +82,15 @@ export const Navbar: React.FC<NavbarProps> = ({
       navLabel: 'เบิกอุปกรณ์',
       subLabel: '56 รายการ/ใบเบิก',
       icon: PackagePlus,
+      badge: null,
+    },
+    {
+      id: 'shift_swap' as AppViewMode,
+      category: 'check',
+      label: 'แบบเปลี่ยนเวรปฏิบัติงาน',
+      navLabel: 'เปลี่ยนเวร',
+      subLabel: 'การแพทย์ฉุกเฉิน อบต.',
+      icon: ArrowLeftRight,
       badge: null,
     },
     {
@@ -389,7 +399,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         aria-label="แถบเมนูหลักสำหรับโทรศัพท์"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/90 bg-white/95 dark:border-slate-800/90 dark:bg-slate-900/95 backdrop-blur-lg shadow-2xl px-2 py-1 safe-area-bottom"
       >
-        <div className={`grid ${visibleNavItems.length === 5 ? 'grid-cols-6' : 'grid-cols-7'} gap-0.5 max-w-xl mx-auto`}>
+        <div className={`grid ${visibleNavItems.length === 6 ? 'grid-cols-7' : 'grid-cols-8'} gap-0.5 max-w-xl mx-auto`}>
           {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentView === item.id;
@@ -419,6 +429,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                     ? 'อุปกรณ์'
                     : item.id === 'requisition'
                     ? 'เบิกของ'
+                    : item.id === 'shift_swap'
+                    ? 'เปลี่ยนเวร'
                     : item.id === 'dashboard'
                     ? 'แดชบอร์ด'
                     : item.id === 'damage'
@@ -563,7 +575,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       </h4>
                       <p className="text-[10px] text-emerald-700 dark:text-emerald-300">
                         {sheetsConnected
-                          ? 'เชื่อมต่อพร้อมบันทึกอัตโนมัติ 8 แท็บ'
+                          ? 'เชื่อมต่อพร้อมบันทึกอัตโนมัติ 12 แท็บ'
                           : 'ยังไม่ได้ตั้งค่าสเปรดชีตส่วนกลาง'}
                       </p>
                     </div>

@@ -10,6 +10,7 @@ import {
   EquipmentCheckItem,
   EquipmentConditionStatus,
   EquipmentRequisitionRecord,
+  ShiftSwapRecord,
   PrintRecordMeta,
 } from '../types';
 import { createFreshChecklist } from '../data/defaultChecklist';
@@ -47,6 +48,7 @@ export const FUEL_SHEET_TITLE = 'ประวัติการเติมน�
 export const EQUIPMENT_SHEET_TITLE = 'ตรวจความพร้อมอุปกรณ์_BLS';
 export const EQUIPMENT_HISTORY_SHEET_TITLE = 'ประวัติจำนวนอุปกรณ์_BLS';
 export const REQUISITION_SHEET_TITLE = 'เบิกอุปกรณ์_BLS';
+export const SHIFT_SWAP_SHEET_TITLE = 'แบบเปลี่ยนเวร_BLS';
 export const PRINT_HISTORY_SHEET_TITLE = 'ประวัติการพิมพ์รายงาน_BLS';
 
 export const INSPECTION_HEADERS = [
@@ -221,6 +223,26 @@ export const REQUISITION_HEADERS = [
   'รหัสอ้างอิง (ID)',
 ];
 
+export const SHIFT_SWAP_HEADERS = [
+  'เลขที่เอกสาร',
+  'วันที่เขียนแบบฟอร์ม',
+  'คำสั่งที่ / ปี',
+  'คำสั่งประจำเดือน',
+  'ผู้ขอเปลี่ยนเวร',
+  'ตำแหน่ง/สำนัก (ผู้ขอ)',
+  'วันที่อยู่เวรเดิม',
+  'ผู้ยินยอมเปลี่ยนเวรแทน',
+  'ตำแหน่ง/สำนัก (ผู้แทน)',
+  'วันที่มาอยู่เวรแทน',
+  'เหตุผล/หมายเหตุ',
+  'สถานะการพิจารณา',
+  'ผู้พิจารณา/บันทึกผล',
+  'วัน-เวลาที่พิจารณา',
+  'เวลาบันทึกในระบบ',
+  'รหัสอ้างอิง (ID)',
+  'ข้อมูลแบบฟอร์ม (JSON)',
+];
+
 export const PRINT_HISTORY_HEADERS = [
   'ประเภทเอกสาร',
   'รายละเอียด / รายการ',
@@ -233,13 +255,23 @@ export const PRINT_HISTORY_HEADERS = [
   'รหัสอ้างอิง (ID)',
 ];
 
+const ensuredSpreadsheetsCache = new Set<string>();
+
 /**
  * Ensure all required sheets exist in the spreadsheet and have proper headers.
+ * Cached per spreadsheetId for the session to avoid redundant network round-trips on every save.
  */
 export async function ensureAllSpreadsheetTabs(
   spreadsheetId: string,
-  accessToken: string
+  accessToken: string,
+  force = false
 ): Promise<void> {
+  if (!spreadsheetId) return;
+  const cacheKey = `${spreadsheetId}::${accessToken ? 'oauth' : 'bridge'}`;
+  if (!force && ensuredSpreadsheetsCache.has(cacheKey)) {
+    return;
+  }
+
   const neededSheets = [
     { title: INSPECTION_SHEET_TITLE, headers: INSPECTION_HEADERS },
     { title: FOUR_SIDE_PHOTOS_SHEET_TITLE, headers: FOUR_SIDE_PHOTO_HEADERS },
@@ -251,12 +283,14 @@ export async function ensureAllSpreadsheetTabs(
     { title: EQUIPMENT_SHEET_TITLE, headers: EQUIPMENT_HEADERS },
     { title: EQUIPMENT_HISTORY_SHEET_TITLE, headers: EQUIPMENT_HISTORY_HEADERS },
     { title: REQUISITION_SHEET_TITLE, headers: REQUISITION_HEADERS },
+    { title: SHIFT_SWAP_SHEET_TITLE, headers: SHIFT_SWAP_HEADERS },
     { title: PRINT_HISTORY_SHEET_TITLE, headers: PRINT_HISTORY_HEADERS },
   ];
 
   if (!accessToken) {
     if (getActiveAppsScriptUrl()) {
       await callAppsScriptBridge('ensureTabs', { spreadsheetId, tabs: neededSheets });
+      ensuredSpreadsheetsCache.add(cacheKey);
     }
     return;
   }
@@ -297,13 +331,14 @@ export async function ensureAllSpreadsheetTabs(
     });
   }
 
-  // Populate headers for any newly added sheets
-  for (const item of neededSheets) {
-    if (!existingTitles.has(item.title)) {
+  // Populate headers for any newly added sheets in parallel
+  const headerTasks = neededSheets
+    .filter((item) => !existingTitles.has(item.title))
+    .map((item) => {
       const putUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
         item.title
       )}!A1:Z1?valueInputOption=USER_ENTERED`;
-      await fetch(putUrl, {
+      return fetch(putUrl, {
         method: 'PUT',
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -311,8 +346,12 @@ export async function ensureAllSpreadsheetTabs(
         },
         body: JSON.stringify({ values: [item.headers] }),
       });
-    }
+    });
+
+  if (headerTasks.length > 0) {
+    await Promise.all(headerTasks);
   }
+  ensuredSpreadsheetsCache.add(cacheKey);
 }
 
 /**
@@ -333,6 +372,7 @@ export async function createInspectionSpreadsheet(
     { title: EQUIPMENT_SHEET_TITLE, headers: EQUIPMENT_HEADERS },
     { title: EQUIPMENT_HISTORY_SHEET_TITLE, headers: EQUIPMENT_HISTORY_HEADERS },
     { title: REQUISITION_SHEET_TITLE, headers: REQUISITION_HEADERS },
+    { title: SHIFT_SWAP_SHEET_TITLE, headers: SHIFT_SWAP_HEADERS },
     { title: PRINT_HISTORY_SHEET_TITLE, headers: PRINT_HISTORY_HEADERS },
   ];
 
@@ -560,18 +600,20 @@ export async function appendInspectionToSheet(
   const photoRowValues = formatFourSidePhotosForSheet(record);
 
   if (!accessToken && getActiveAppsScriptUrl()) {
-    await callAppsScriptBridge('appendRow', {
-      spreadsheetId,
-      sheetTitle: INSPECTION_SHEET_TITLE,
-      headers: INSPECTION_HEADERS,
-      row: rowValues,
-    });
-    await callAppsScriptBridge('appendRow', {
-      spreadsheetId,
-      sheetTitle: FOUR_SIDE_PHOTOS_SHEET_TITLE,
-      headers: FOUR_SIDE_PHOTO_HEADERS,
-      row: photoRowValues,
-    });
+    await Promise.all([
+      callAppsScriptBridge('appendRow', {
+        spreadsheetId,
+        sheetTitle: INSPECTION_SHEET_TITLE,
+        headers: INSPECTION_HEADERS,
+        row: rowValues,
+      }),
+      callAppsScriptBridge('appendRow', {
+        spreadsheetId,
+        sheetTitle: FOUR_SIDE_PHOTOS_SHEET_TITLE,
+        headers: FOUR_SIDE_PHOTO_HEADERS,
+        row: photoRowValues,
+      }),
+    ]);
     return { success: true };
   }
 
@@ -581,32 +623,33 @@ export async function appendInspectionToSheet(
     INSPECTION_SHEET_TITLE
   )}!A:V:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
 
-  const response = await fetch(appendUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ values: [rowValues] }),
-  });
+  const photoAppendUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    FOUR_SIDE_PHOTOS_SHEET_TITLE
+  )}!A:P:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+
+  const [response] = await Promise.all([
+    fetch(appendUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ values: [rowValues] }),
+    }),
+    fetch(photoAppendUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ values: [photoRowValues] }),
+    }).catch((e) => console.warn('4-side photo tab append warning:', e)),
+  ]);
 
   if (!response.ok) {
     const errorJson = await response.json().catch(() => ({}));
     throw new Error(errorJson.error?.message || `เกิดข้อผิดพลาดในการบันทึกตรวจสภาพลงชีต (${response.status})`);
   }
-
-  const photoAppendUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-    FOUR_SIDE_PHOTOS_SHEET_TITLE
-  )}!A:P:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
-
-  await fetch(photoAppendUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ values: [photoRowValues] }),
-  }).catch((e) => console.warn('4-side photo tab append warning:', e));
 
   const result = await response.json();
   return {
@@ -626,18 +669,20 @@ export async function syncInspectionsToSheet(
 ): Promise<void> {
   const appsScriptUrl = getActiveAppsScriptUrl();
   if (!accessToken && appsScriptUrl) {
-    await callAppsScriptBridge('syncTab', {
-      spreadsheetId,
-      sheetTitle: INSPECTION_SHEET_TITLE,
-      headers: INSPECTION_HEADERS,
-      rows: records.map(formatRecordForSheet),
-    });
-    await callAppsScriptBridge('syncTab', {
-      spreadsheetId,
-      sheetTitle: FOUR_SIDE_PHOTOS_SHEET_TITLE,
-      headers: FOUR_SIDE_PHOTO_HEADERS,
-      rows: records.map(formatFourSidePhotosForSheet),
-    });
+    await Promise.all([
+      callAppsScriptBridge('syncTab', {
+        spreadsheetId,
+        sheetTitle: INSPECTION_SHEET_TITLE,
+        headers: INSPECTION_HEADERS,
+        rows: records.map(formatRecordForSheet),
+      }),
+      callAppsScriptBridge('syncTab', {
+        spreadsheetId,
+        sheetTitle: FOUR_SIDE_PHOTOS_SHEET_TITLE,
+        headers: FOUR_SIDE_PHOTO_HEADERS,
+        rows: records.map(formatFourSidePhotosForSheet),
+      }),
+    ]);
     return;
   }
 
@@ -745,18 +790,20 @@ export async function syncInspectionsToSheet(
     }
   } catch (directErr) {
     if (appsScriptUrl) {
-      await callAppsScriptBridge('syncTab', {
-        spreadsheetId,
-        sheetTitle: INSPECTION_SHEET_TITLE,
-        headers: INSPECTION_HEADERS,
-        rows: records.map(formatRecordForSheet),
-      });
-      await callAppsScriptBridge('syncTab', {
-        spreadsheetId,
-        sheetTitle: FOUR_SIDE_PHOTOS_SHEET_TITLE,
-        headers: FOUR_SIDE_PHOTO_HEADERS,
-        rows: records.map(formatFourSidePhotosForSheet),
-      });
+      await Promise.all([
+        callAppsScriptBridge('syncTab', {
+          spreadsheetId,
+          sheetTitle: INSPECTION_SHEET_TITLE,
+          headers: INSPECTION_HEADERS,
+          rows: records.map(formatRecordForSheet),
+        }),
+        callAppsScriptBridge('syncTab', {
+          spreadsheetId,
+          sheetTitle: FOUR_SIDE_PHOTOS_SHEET_TITLE,
+          headers: FOUR_SIDE_PHOTO_HEADERS,
+          rows: records.map(formatFourSidePhotosForSheet),
+        }),
+      ]);
       return;
     }
     throw directErr;
@@ -1020,6 +1067,7 @@ export async function pullAllDataFromGoogleSheets(
   equipmentInspections: EquipmentInspectionRecord[];
   exactEquipmentItemIds: string[];
   equipmentRequisitions: EquipmentRequisitionRecord[];
+  shiftSwaps: ShiftSwapRecord[];
   printedRecords: Record<string, PrintRecordMeta>;
   printHistoryRowCount: number;
   pulledAt: string;
@@ -1056,6 +1104,7 @@ export async function pullAllDataFromGoogleSheets(
             EQUIPMENT_SHEET_TITLE,
             EQUIPMENT_HISTORY_SHEET_TITLE,
             REQUISITION_SHEET_TITLE,
+            SHIFT_SWAP_SHEET_TITLE,
             PRINT_HISTORY_SHEET_TITLE,
           ],
         });
@@ -1500,7 +1549,92 @@ export async function pullAllDataFromGoogleSheets(
     }
   }
 
-  // 8. Pull Print Status History (Tab 11: ประวัติการพิมพ์รายงาน_BLS)
+  // 8. Pull Shift Swaps (Tab 12: แบบเปลี่ยนเวร_BLS)
+  const swapRows = await fetchTabRows(SHIFT_SWAP_SHEET_TITLE, 'A2:Q500');
+  const shiftSwaps: ShiftSwapRecord[] = [];
+  if (swapRows.length > 0) {
+    const defaultDate = getDefaultThaiDateParts();
+    const parseThaiDateStr = (val?: string) => {
+      const m = String(val || '')
+        .trim()
+        .match(/(\d+)\s+([^\s]+)\s+(\d+)/);
+      return {
+        day: m ? m[1] : defaultDate.day,
+        month: m ? m[2] : defaultDate.month,
+        year: m ? m[3] : defaultDate.year,
+      };
+    };
+
+    for (let idx = 0; idx < swapRows.length; idx++) {
+      const r = swapRows[idx];
+      if (!r || (!r[0] && !r[4])) continue;
+
+      if (r[16]) {
+        try {
+          const parsedJson = JSON.parse(r[16]);
+          if (parsedJson && typeof parsedJson === 'object' && parsedJson.requesterName) {
+            shiftSwaps.push({
+              ...parsedJson,
+              googleSheetsSyncStatus: 'synced',
+            });
+            continue;
+          }
+        } catch {
+          // fallback to column parsing
+        }
+      }
+
+      const writeDate = parseThaiDateStr(r[1]);
+      const orderMatch = String(r[2] || '').split('/');
+      const orderMonthParts = String(r[3] || '')
+        .trim()
+        .split(/\s+/);
+      const reqPosParts = String(r[5] || '').split('/');
+      const origDate = parseThaiDateStr(r[6]);
+      const subPosParts = String(r[8] || '').split('/');
+      const swapDate = parseThaiDateStr(r[9]);
+      const statusText = String(r[11] || '').trim();
+      const status: ShiftSwapRecord['status'] = statusText.includes('ไม่')
+        ? 'rejected'
+        : statusText.includes('อนุญาต') || statusText.includes('อนุมัติ')
+        ? 'approved'
+        : 'pending';
+
+      shiftSwaps.push({
+        id: (r[15] || '').trim() || `swap-sheet-${idx + 1}`,
+        swapNo: (r[0] || '').trim() || `SWP-${idx + 1}`,
+        writtenAtLocation: ORGANIZATION_NAME,
+        writeDay: writeDate.day,
+        writeMonth: writeDate.month,
+        writeYear: writeDate.year,
+        orderNumber: (orderMatch[0] || '').trim(),
+        orderYear: (orderMatch[1] || defaultDate.year).trim(),
+        orderMonth: orderMonthParts[0] || defaultDate.month,
+        orderBuddhistYear: orderMonthParts[1] || defaultDate.year,
+        requesterName: (r[4] || '').trim() || 'เจ้าหน้าที่',
+        requesterPosition: (reqPosParts[0] || 'คนงานทั่วไป').trim(),
+        requesterOffice: (reqPosParts[1] || 'ปลัด').trim(),
+        originalDay: origDate.day,
+        originalMonth: origDate.month,
+        originalYear: origDate.year,
+        substituteName: (r[7] || '').trim() || '-',
+        substitutePosition: (subPosParts[0] || 'คนงานทั่วไป').trim(),
+        substituteOffice: (subPosParts[1] || 'ปลัด').trim(),
+        swapDay: swapDate.day,
+        swapMonth: swapDate.month,
+        swapYear: swapDate.year,
+        reason: r[10] && r[10] !== '-' ? r[10].trim() : '',
+        status,
+        approvedBy: r[12] && r[12] !== '-' ? r[12].trim() : undefined,
+        approvedAt: r[13] && r[13] !== '-' ? r[13].trim() : undefined,
+        uploadTimestamp: (r[14] || '').trim() || pulledAt,
+        createdAt: Date.now() - idx * 1000,
+        googleSheetsSyncStatus: 'synced',
+      });
+    }
+  }
+
+  // 9. Pull Print Status History (Tab 11: ประวัติการพิมพ์รายงาน_BLS)
   const printRows = await fetchTabRows(PRINT_HISTORY_SHEET_TITLE, 'A2:I2000');
   const printedRecords: Record<string, PrintRecordMeta> = {};
   let printHistoryRowCount = 0;
@@ -1537,6 +1671,7 @@ export async function pullAllDataFromGoogleSheets(
     equipmentInspections,
     exactEquipmentItemIds,
     equipmentRequisitions,
+    shiftSwaps,
     printedRecords,
     printHistoryRowCount,
     pulledAt,
@@ -2388,14 +2523,15 @@ export async function syncEquipmentInspectionsToSheet(
   accessToken: string
 ): Promise<void> {
   if (!accessToken && getActiveAppsScriptUrl()) {
-    await callAppsScriptBridge('syncTab', {
-      spreadsheetId,
-      sheetTitle: EQUIPMENT_SHEET_TITLE,
-      headers: EQUIPMENT_HEADERS,
-      rows: records.map((r) => formatEquipmentRecordForSheet(r, true)),
-    });
-    // Also sync itemized daily history tab (Tab 10)
-    await syncEquipmentHistoryToSheet(spreadsheetId, records, accessToken).catch(console.warn);
+    await Promise.all([
+      callAppsScriptBridge('syncTab', {
+        spreadsheetId,
+        sheetTitle: EQUIPMENT_SHEET_TITLE,
+        headers: EQUIPMENT_HEADERS,
+        rows: records.map((r) => formatEquipmentRecordForSheet(r, true)),
+      }),
+      syncEquipmentHistoryToSheet(spreadsheetId, records, accessToken).catch(console.warn),
+    ]);
     return;
   }
 
@@ -2563,10 +2699,136 @@ export async function syncRequisitionsToSheet(
   }
 }
 
+export function formatShiftSwapForSheet(record: ShiftSwapRecord): any[] {
+  const statusLabel =
+    record.status === 'approved'
+      ? 'อนุญาต'
+      : record.status === 'rejected'
+      ? 'ไม่อนุญาต'
+      : 'รอพิจารณา';
+
+  return [
+    record.swapNo,
+    `${record.writeDay} ${record.writeMonth} ${record.writeYear}`,
+    `${record.orderNumber || '-'}/${record.orderYear || '-'}`,
+    `${record.orderMonth} ${record.orderBuddhistYear}`,
+    record.requesterName,
+    `${record.requesterPosition || 'คนงานทั่วไป'} / ${record.requesterOffice || 'ปลัด'}`,
+    `${record.originalDay} ${record.originalMonth} ${record.originalYear}`,
+    record.substituteName,
+    `${record.substitutePosition || 'คนงานทั่วไป'} / ${record.substituteOffice || 'ปลัด'}`,
+    `${record.swapDay} ${record.swapMonth} ${record.swapYear}`,
+    record.reason || '-',
+    statusLabel,
+    record.approvedBy || '-',
+    record.approvedAt || '-',
+    record.uploadTimestamp,
+    record.id,
+    JSON.stringify(record),
+  ];
+}
+
+export async function appendShiftSwapToSheet(
+  spreadsheetId: string,
+  record: ShiftSwapRecord,
+  accessToken: string
+): Promise<{ success: boolean }> {
+  const rowValues = formatShiftSwapForSheet(record);
+  if (!accessToken && getActiveAppsScriptUrl()) {
+    await callAppsScriptBridge('appendRow', {
+      spreadsheetId,
+      sheetTitle: SHIFT_SWAP_SHEET_TITLE,
+      headers: SHIFT_SWAP_HEADERS,
+      row: rowValues,
+    });
+    return { success: true };
+  }
+
+  await ensureAllSpreadsheetTabs(spreadsheetId, accessToken);
+
+  const appendUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    SHIFT_SWAP_SHEET_TITLE
+  )}!A:Q:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+
+  const response = await fetch(appendUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ values: [rowValues] }),
+  });
+
+  if (!response.ok) {
+    const errorJson = await response.json().catch(() => ({}));
+    throw new Error(
+      errorJson.error?.message ||
+        `เกิดข้อผิดพลาดในการบันทึกแบบเปลี่ยนเวรลง Google Sheets (${response.status})`
+    );
+  }
+
+  return { success: true };
+}
+
+export async function syncShiftSwapsToSheet(
+  spreadsheetId: string,
+  records: ShiftSwapRecord[],
+  accessToken: string
+): Promise<void> {
+  if (!accessToken && getActiveAppsScriptUrl()) {
+    await callAppsScriptBridge('syncTab', {
+      spreadsheetId,
+      sheetTitle: SHIFT_SWAP_SHEET_TITLE,
+      headers: SHIFT_SWAP_HEADERS,
+      rows: records.map(formatShiftSwapForSheet),
+    });
+    return;
+  }
+
+  await ensureAllSpreadsheetTabs(spreadsheetId, accessToken);
+
+  const clearUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    SHIFT_SWAP_SHEET_TITLE
+  )}!A2:Q500:clear`;
+
+  await fetch(clearUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+  });
+
+  if (records.length === 0) return;
+
+  const rows = records.map(formatShiftSwapForSheet);
+  const putUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    SHIFT_SWAP_SHEET_TITLE
+  )}!A2:Q${rows.length + 1}?valueInputOption=USER_ENTERED`;
+
+  const response = await fetch(putUrl, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ values: rows }),
+  });
+
+  if (!response.ok) {
+    const errorJson = await response.json().catch(() => ({}));
+    throw new Error(
+      errorJson.error?.message ||
+        `เกิดข้อผิดพลาดในการอัปเดตตารางแบบเปลี่ยนเวรลง Google Sheets (${response.status})`
+    );
+  }
+}
+
 export interface PrintHistorySyncDataset {
   inspections: InspectionRecord[];
   equipmentInspections: EquipmentInspectionRecord[];
   equipmentRequisitions: EquipmentRequisitionRecord[];
+  shiftSwaps?: ShiftSwapRecord[];
   damageRecords: VehicleDamageItem[];
   printedRecords: Record<string, PrintRecordMeta>;
 }
@@ -2639,6 +2901,19 @@ export function buildPrintHistoryRows(
         'เบิกอุปกรณ์และเวชภัณฑ์',
         `${rec.requisitionNo} · ${rec.teamLabel} (${rec.totalItemTypes} รายการ / ${rec.totalQuantity} หน่วย)`,
         rec.uploadTimestamp || rec.requestDateFormatted || '-',
+        rec.requesterName || '-',
+        rec.id
+      )
+    );
+  }
+
+  for (const rec of dataset.shiftSwaps || []) {
+    if (!rec?.id || seenIds.has(rec.id)) continue;
+    rows.push(
+      makeRow(
+        'แบบเปลี่ยนเวรปฏิบัติงาน',
+        `${rec.swapNo} · ${rec.requesterName} → ${rec.substituteName} (เวร ${rec.originalDay} ${rec.originalMonth} → ${rec.swapDay} ${rec.swapMonth})`,
+        rec.uploadTimestamp || `${rec.writeDay} ${rec.writeMonth} ${rec.writeYear}`,
         rec.requesterName || '-',
         rec.id
       )
