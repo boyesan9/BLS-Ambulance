@@ -321,6 +321,49 @@ export interface ShiftSwapRecord {
   googleSheetsSyncStatus?: 'synced' | 'pending' | 'failed' | 'not_connected';
 }
 
+// ============================================
+// สต๊อกอุปกรณ์และเวชภัณฑ์กู้ชีพ (EMS Inventory)
+// ============================================
+export type StockMovementType = 'in' | 'out' | 'adjust' | 'requisition_dispense';
+
+export interface StockItemRecord {
+  id: string;
+  code?: string;
+  category: string;
+  name: string;
+  unit: string;
+  currentQty: number;
+  minQty: number;
+  lotNumber?: string;
+  expiryDate?: string; // YYYY-MM-DD
+  location?: string;
+  notes?: string;
+  isCustom?: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+  googleSheetsSyncStatus?: 'synced' | 'pending' | 'failed' | 'not_connected';
+}
+
+export interface StockMovementRecord {
+  id: string;
+  itemId: string;
+  itemName: string;
+  category: string;
+  unit: string;
+  type: StockMovementType;
+  qtyChange: number; // positive for in, negative for out/dispense, signed delta for adjust
+  qtyBefore: number;
+  qtyAfter: number;
+  refNo?: string;
+  recipientOrSource?: string;
+  note?: string;
+  operatorName: string;
+  operatorRole?: UserRole;
+  createdAt: number;
+  timestamp: string;
+  googleSheetsSyncStatus?: 'synced' | 'pending' | 'failed' | 'not_connected';
+}
+
 // Master Cloud Database Snapshot for Google Drive Persistence
 export interface MasterDatabasePayload {
   inspections: InspectionRecord[];
@@ -331,6 +374,8 @@ export interface MasterDatabasePayload {
   equipmentInspections?: EquipmentInspectionRecord[];
   equipmentRequisitions?: EquipmentRequisitionRecord[];
   shiftSwaps?: ShiftSwapRecord[];
+  stockItems?: StockItemRecord[];
+  stockMovements?: StockMovementRecord[];
   printedRecords?: Record<string, PrintRecordMeta>;
   spreadsheetId?: string;
   spreadsheetUrl?: string;

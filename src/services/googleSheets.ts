@@ -11,6 +11,9 @@ import {
   EquipmentConditionStatus,
   EquipmentRequisitionRecord,
   ShiftSwapRecord,
+  StockItemRecord,
+  StockMovementRecord,
+  StockMovementType,
   PrintRecordMeta,
 } from '../types';
 import { createFreshChecklist } from '../data/defaultChecklist';
@@ -50,6 +53,8 @@ export const EQUIPMENT_HISTORY_SHEET_TITLE = 'ประวัติจำนว�
 export const REQUISITION_SHEET_TITLE = 'เบิกอุปกรณ์_BLS';
 export const SHIFT_SWAP_SHEET_TITLE = 'แบบเปลี่ยนเวร_BLS';
 export const PRINT_HISTORY_SHEET_TITLE = 'ประวัติการพิมพ์รายงาน_BLS';
+export const STOCK_ITEMS_SHEET_TITLE = 'สต๊อกอุปกรณ์และเวชภัณฑ์_BLS';
+export const STOCK_MOVEMENTS_SHEET_TITLE = 'ประวัติรับจ่ายสต๊อก_BLS';
 
 export const INSPECTION_HEADERS = [
   'วัน-เวลาที่ตรวจ',
@@ -255,6 +260,42 @@ export const PRINT_HISTORY_HEADERS = [
   'รหัสอ้างอิง (ID)',
 ];
 
+export const STOCK_ITEMS_HEADERS = [
+  'รหัสสินค้า',
+  'หมวดหมู่',
+  'ชื่อรายการอุปกรณ์/เวชภัณฑ์',
+  'หน่วยนับ',
+  'คงเหลือปัจจุบัน',
+  'จำนวนขั้นต่ำแจ้งเตือน',
+  'สถานะสต๊อก',
+  'เลขที่ล็อต (Lot)',
+  'วันหมดอายุ',
+  'จุดจัดเก็บ',
+  'หมายเหตุ',
+  'อัปเดตล่าสุด',
+  'ผู้อัปเดต',
+  'รหัสอ้างอิง (ID)',
+  'ข้อมูล JSON',
+];
+
+export const STOCK_MOVEMENTS_HEADERS = [
+  'วัน-เวลาที่ทำรายการ',
+  'ประเภทรายการ',
+  'ชื่อรายการอุปกรณ์/เวชภัณฑ์',
+  'หมวดหมู่',
+  'จำนวนที่เปลี่ยนแปลง',
+  'หน่วยนับ',
+  'คงเหลือก่อนทำรายการ',
+  'คงเหลือหลังทำรายการ',
+  'เลขที่อ้างอิง',
+  'ผู้รับ / แหล่งที่มา',
+  'หมายเหตุ',
+  'ผู้ทำรายการ',
+  'รหัสสินค้า (Item ID)',
+  'รหัสธุรกรรม (ID)',
+  'ข้อมูล JSON',
+];
+
 const ensuredSpreadsheetsCache = new Set<string>();
 
 /**
@@ -285,6 +326,8 @@ export async function ensureAllSpreadsheetTabs(
     { title: REQUISITION_SHEET_TITLE, headers: REQUISITION_HEADERS },
     { title: SHIFT_SWAP_SHEET_TITLE, headers: SHIFT_SWAP_HEADERS },
     { title: PRINT_HISTORY_SHEET_TITLE, headers: PRINT_HISTORY_HEADERS },
+    { title: STOCK_ITEMS_SHEET_TITLE, headers: STOCK_ITEMS_HEADERS },
+    { title: STOCK_MOVEMENTS_SHEET_TITLE, headers: STOCK_MOVEMENTS_HEADERS },
   ];
 
   if (!accessToken) {
@@ -374,6 +417,8 @@ export async function createInspectionSpreadsheet(
     { title: REQUISITION_SHEET_TITLE, headers: REQUISITION_HEADERS },
     { title: SHIFT_SWAP_SHEET_TITLE, headers: SHIFT_SWAP_HEADERS },
     { title: PRINT_HISTORY_SHEET_TITLE, headers: PRINT_HISTORY_HEADERS },
+    { title: STOCK_ITEMS_SHEET_TITLE, headers: STOCK_ITEMS_HEADERS },
+    { title: STOCK_MOVEMENTS_SHEET_TITLE, headers: STOCK_MOVEMENTS_HEADERS },
   ];
 
   const response = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
@@ -1068,6 +1113,8 @@ export async function pullAllDataFromGoogleSheets(
   exactEquipmentItemIds: string[];
   equipmentRequisitions: EquipmentRequisitionRecord[];
   shiftSwaps: ShiftSwapRecord[];
+  stockItems: StockItemRecord[];
+  stockMovements: StockMovementRecord[];
   printedRecords: Record<string, PrintRecordMeta>;
   printHistoryRowCount: number;
   pulledAt: string;
@@ -1106,6 +1153,8 @@ export async function pullAllDataFromGoogleSheets(
             REQUISITION_SHEET_TITLE,
             SHIFT_SWAP_SHEET_TITLE,
             PRINT_HISTORY_SHEET_TITLE,
+            STOCK_ITEMS_SHEET_TITLE,
+            STOCK_MOVEMENTS_SHEET_TITLE,
           ],
         });
         bridgeTabsCache = batchRes?.tabs || {};
@@ -1661,6 +1710,105 @@ export async function pullAllDataFromGoogleSheets(
     }
   }
 
+  // 10. Pull Stock Items (Tab 13: สต๊อกอุปกรณ์และเวชภัณฑ์_BLS)
+  const stockItemRows = await fetchTabRows(STOCK_ITEMS_SHEET_TITLE, 'A2:O500');
+  const stockItems: StockItemRecord[] = [];
+  if (stockItemRows.length > 0) {
+    for (let idx = 0; idx < stockItemRows.length; idx++) {
+      const r = stockItemRows[idx];
+      if (!r || !r[2]) continue;
+      let parsed: Partial<StockItemRecord> = {};
+      if (r[14]) {
+        try {
+          parsed = JSON.parse(String(r[14]));
+        } catch {
+          parsed = {};
+        }
+      }
+      const id = (parsed.id || r[13] || `stk-sheet-${idx + 1}`).trim();
+      stockItems.push({
+        id,
+        code: (parsed.code || r[0] || `EMS-${String(idx + 1).padStart(3, '0')}`).trim(),
+        category: (parsed.category || r[1] || '').trim(),
+        name: (parsed.name || r[2] || '').trim(),
+        unit: (parsed.unit || r[3] || 'ชิ้น').trim(),
+        currentQty:
+          typeof parsed.currentQty === 'number'
+            ? parsed.currentQty
+            : Number(String(r[4] || '0').replace(/[^0-9.-]/g, '')) || 0,
+        minQty:
+          typeof parsed.minQty === 'number'
+            ? parsed.minQty
+            : Number(String(r[5] || '2').replace(/[^0-9.-]/g, '')) || 0,
+        lotNumber: parsed.lotNumber ?? (r[7] && r[7] !== '-' ? String(r[7]).trim() : undefined),
+        expiryDate: parsed.expiryDate ?? (r[8] && r[8] !== '-' ? String(r[8]).trim() : undefined),
+        location: parsed.location ?? (r[9] && r[9] !== '-' ? String(r[9]).trim() : undefined),
+        notes: parsed.notes ?? (r[10] && r[10] !== '-' ? String(r[10]).trim() : undefined),
+        isCustom: parsed.isCustom,
+        updatedAt: (parsed.updatedAt || r[11] || pulledAt).trim(),
+        updatedBy: parsed.updatedBy ?? (r[12] && r[12] !== '-' ? String(r[12]).trim() : undefined),
+        googleSheetsSyncStatus: 'synced',
+      });
+    }
+  }
+
+  // 11. Pull Stock Movements (Tab 14: ประวัติรับจ่ายสต๊อก_BLS)
+  const stockMoveRows = await fetchTabRows(STOCK_MOVEMENTS_SHEET_TITLE, 'A2:O1000');
+  const stockMovements: StockMovementRecord[] = [];
+  if (stockMoveRows.length > 0) {
+    for (let idx = 0; idx < stockMoveRows.length; idx++) {
+      const r = stockMoveRows[idx];
+      if (!r || !r[2]) continue;
+      let parsed: Partial<StockMovementRecord> = {};
+      if (r[14]) {
+        try {
+          parsed = JSON.parse(String(r[14]));
+        } catch {
+          parsed = {};
+        }
+      }
+      const rawType = String(r[1] || '').trim();
+      const inferredType: StockMovementType =
+        parsed.type ||
+        (rawType.includes('รับเข้า')
+          ? 'in'
+          : rawType.includes('ใบเบิก')
+          ? 'requisition_dispense'
+          : rawType.includes('ปรับยอด')
+          ? 'adjust'
+          : 'out');
+      stockMovements.push({
+        id: (parsed.id || r[13] || `stk-mv-sheet-${idx + 1}`).trim(),
+        itemId: (parsed.itemId || r[12] || '').trim(),
+        itemName: (parsed.itemName || r[2] || '').trim(),
+        category: (parsed.category || r[3] || '').trim(),
+        unit: (parsed.unit || r[5] || 'ชิ้น').trim(),
+        type: inferredType,
+        qtyChange:
+          typeof parsed.qtyChange === 'number'
+            ? parsed.qtyChange
+            : Number(String(r[4] || '0').replace(/[^0-9.-]/g, '')) || 0,
+        qtyBefore:
+          typeof parsed.qtyBefore === 'number'
+            ? parsed.qtyBefore
+            : Number(String(r[6] || '0').replace(/[^0-9.-]/g, '')) || 0,
+        qtyAfter:
+          typeof parsed.qtyAfter === 'number'
+            ? parsed.qtyAfter
+            : Number(String(r[7] || '0').replace(/[^0-9.-]/g, '')) || 0,
+        refNo: parsed.refNo ?? (r[8] && r[8] !== '-' ? String(r[8]).trim() : undefined),
+        recipientOrSource:
+          parsed.recipientOrSource ?? (r[9] && r[9] !== '-' ? String(r[9]).trim() : undefined),
+        note: parsed.note ?? (r[10] && r[10] !== '-' ? String(r[10]).trim() : undefined),
+        operatorName: (parsed.operatorName || r[11] || '-').trim(),
+        operatorRole: parsed.operatorRole,
+        createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : Date.now() - idx * 1000,
+        timestamp: (parsed.timestamp || r[0] || pulledAt).trim(),
+        googleSheetsSyncStatus: 'synced',
+      });
+    }
+  }
+
   return {
     vehicles,
     staffList,
@@ -1672,6 +1820,8 @@ export async function pullAllDataFromGoogleSheets(
     exactEquipmentItemIds,
     equipmentRequisitions,
     shiftSwaps,
+    stockItems,
+    stockMovements,
     printedRecords,
     printHistoryRowCount,
     pulledAt,
@@ -3009,5 +3159,255 @@ export async function syncPrintHistoryToSheet(
     );
   }
 }
+
+// ============================================
+// สต๊อกอุปกรณ์และเวชภัณฑ์กู้ชีพ (Tabs 13 & 14)
+// ============================================
+function getStockStatusLabel(item: StockItemRecord): string {
+  const qty = Number(item.currentQty) || 0;
+  const min = Number(item.minQty) || 0;
+  if (qty < 0) return 'ติดลบ (ขาดสต๊อก)';
+  if (qty === 0) return 'หมดสต๊อก';
+  if (qty <= min) return 'ใกล้หมด';
+  return 'ปกติ';
+}
+
+function getStockMovementTypeLabel(type: StockMovementType): string {
+  switch (type) {
+    case 'in':
+      return 'รับเข้าสต๊อก';
+    case 'out':
+      return 'เบิกจ่าย/ตัดสต๊อก';
+    case 'requisition_dispense':
+      return 'ตัดอัตโนมัติจากใบเบิก';
+    case 'adjust':
+    default:
+      return 'ปรับยอดตรวจนับ';
+  }
+}
+
+export function formatStockItemForSheet(item: StockItemRecord): any[] {
+  return [
+    item.code || '-',
+    item.category || '-',
+    item.name,
+    item.unit || 'ชิ้น',
+    Number(item.currentQty) || 0,
+    Number(item.minQty) || 0,
+    getStockStatusLabel(item),
+    item.lotNumber || '-',
+    item.expiryDate || '-',
+    item.location || '-',
+    item.notes || '-',
+    item.updatedAt || '-',
+    item.updatedBy || '-',
+    item.id,
+    JSON.stringify({
+      id: item.id,
+      code: item.code,
+      category: item.category,
+      name: item.name,
+      unit: item.unit,
+      currentQty: item.currentQty,
+      minQty: item.minQty,
+      lotNumber: item.lotNumber,
+      expiryDate: item.expiryDate,
+      location: item.location,
+      notes: item.notes,
+      isCustom: item.isCustom,
+      updatedAt: item.updatedAt,
+      updatedBy: item.updatedBy,
+    }),
+  ];
+}
+
+export async function syncStockItemsToSheet(
+  spreadsheetId: string,
+  items: StockItemRecord[],
+  accessToken: string
+): Promise<void> {
+  if (!accessToken && getActiveAppsScriptUrl()) {
+    await callAppsScriptBridge('syncTab', {
+      spreadsheetId,
+      sheetTitle: STOCK_ITEMS_SHEET_TITLE,
+      headers: STOCK_ITEMS_HEADERS,
+      rows: items.map(formatStockItemForSheet),
+    });
+    return;
+  }
+
+  await ensureAllSpreadsheetTabs(spreadsheetId, accessToken);
+
+  const clearUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    STOCK_ITEMS_SHEET_TITLE
+  )}!A2:O500:clear`;
+
+  await fetch(clearUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+  });
+
+  if (items.length === 0) return;
+
+  const rows = items.map(formatStockItemForSheet);
+  const putUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    STOCK_ITEMS_SHEET_TITLE
+  )}!A2:O${rows.length + 1}?valueInputOption=USER_ENTERED`;
+
+  const response = await fetch(putUrl, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ values: rows }),
+  });
+
+  if (!response.ok) {
+    const errorJson = await response.json().catch(() => ({}));
+    throw new Error(
+      errorJson.error?.message ||
+        `เกิดข้อผิดพลาดในการอัปเดตตารางสต๊อกอุปกรณ์ลง Google Sheets (${response.status})`
+    );
+  }
+}
+
+export function formatStockMovementForSheet(record: StockMovementRecord): any[] {
+  return [
+    record.timestamp,
+    getStockMovementTypeLabel(record.type),
+    record.itemName,
+    record.category || '-',
+    record.qtyChange > 0 ? `+${record.qtyChange}` : `${record.qtyChange}`,
+    record.unit || 'ชิ้น',
+    record.qtyBefore,
+    record.qtyAfter,
+    record.refNo || '-',
+    record.recipientOrSource || '-',
+    record.note || '-',
+    record.operatorName || '-',
+    record.itemId,
+    record.id,
+    JSON.stringify({
+      id: record.id,
+      itemId: record.itemId,
+      itemName: record.itemName,
+      category: record.category,
+      unit: record.unit,
+      type: record.type,
+      qtyChange: record.qtyChange,
+      qtyBefore: record.qtyBefore,
+      qtyAfter: record.qtyAfter,
+      refNo: record.refNo,
+      recipientOrSource: record.recipientOrSource,
+      note: record.note,
+      operatorName: record.operatorName,
+      operatorRole: record.operatorRole,
+      createdAt: record.createdAt,
+      timestamp: record.timestamp,
+    }),
+  ];
+}
+
+export async function appendStockMovementToSheet(
+  spreadsheetId: string,
+  record: StockMovementRecord,
+  accessToken: string
+): Promise<{ success: boolean }> {
+  const rowValues = formatStockMovementForSheet(record);
+  if (!accessToken && getActiveAppsScriptUrl()) {
+    await callAppsScriptBridge('appendRow', {
+      spreadsheetId,
+      sheetTitle: STOCK_MOVEMENTS_SHEET_TITLE,
+      headers: STOCK_MOVEMENTS_HEADERS,
+      row: rowValues,
+    });
+    return { success: true };
+  }
+
+  await ensureAllSpreadsheetTabs(spreadsheetId, accessToken);
+
+  const appendUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    STOCK_MOVEMENTS_SHEET_TITLE
+  )}!A:O:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+
+  const response = await fetch(appendUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ values: [rowValues] }),
+  });
+
+  if (!response.ok) {
+    const errorJson = await response.json().catch(() => ({}));
+    throw new Error(
+      errorJson.error?.message ||
+        `เกิดข้อผิดพลาดในการบันทึกประวัติรับ-จ่ายสต๊อกลง Google Sheets (${response.status})`
+    );
+  }
+
+  return { success: true };
+}
+
+export async function syncStockMovementsToSheet(
+  spreadsheetId: string,
+  records: StockMovementRecord[],
+  accessToken: string
+): Promise<void> {
+  const trimmed = records.slice(0, 1000);
+  if (!accessToken && getActiveAppsScriptUrl()) {
+    await callAppsScriptBridge('syncTab', {
+      spreadsheetId,
+      sheetTitle: STOCK_MOVEMENTS_SHEET_TITLE,
+      headers: STOCK_MOVEMENTS_HEADERS,
+      rows: trimmed.map(formatStockMovementForSheet),
+    });
+    return;
+  }
+
+  await ensureAllSpreadsheetTabs(spreadsheetId, accessToken);
+
+  const clearUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    STOCK_MOVEMENTS_SHEET_TITLE
+  )}!A2:O1000:clear`;
+
+  await fetch(clearUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+  });
+
+  if (trimmed.length === 0) return;
+
+  const rows = trimmed.map(formatStockMovementForSheet);
+  const putUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    STOCK_MOVEMENTS_SHEET_TITLE
+  )}!A2:O${rows.length + 1}?valueInputOption=USER_ENTERED`;
+
+  const response = await fetch(putUrl, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ values: rows }),
+  });
+
+  if (!response.ok) {
+    const errorJson = await response.json().catch(() => ({}));
+    throw new Error(
+      errorJson.error?.message ||
+        `เกิดข้อผิดพลาดในการอัปเดตประวัติรับ-จ่ายสต๊อกลง Google Sheets (${response.status})`
+    );
+  }
+}
+
 
 

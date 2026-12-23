@@ -12,6 +12,8 @@ import {
   VehicleStatus,
   PrintRecordMeta,
   ShiftSwapRecord,
+  StockItemRecord,
+  StockMovementRecord,
 } from '../types';
 import {
   CheckCircle2,
@@ -48,6 +50,7 @@ import {
   Lock,
   RotateCcw,
   ArrowLeftRight,
+  Boxes,
 } from 'lucide-react';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import {
@@ -83,11 +86,21 @@ interface AdminDashboardProps {
   equipmentInspections?: EquipmentInspectionRecord[];
   equipmentRequisitions?: EquipmentRequisitionRecord[];
   shiftSwaps?: ShiftSwapRecord[];
+  stockItems?: StockItemRecord[];
+  stockMovements?: StockMovementRecord[];
   damageRecords?: VehicleDamageItem[];
   fuelLogs?: FuelLogRecord[];
   printedRecords?: Record<string, PrintRecordMeta>;
   onNavigateView?: (
-    view: 'form' | 'equipment' | 'requisition' | 'shift_swap' | 'dashboard' | 'damage' | 'fuel'
+    view:
+      | 'form'
+      | 'equipment'
+      | 'requisition'
+      | 'stock'
+      | 'shift_swap'
+      | 'dashboard'
+      | 'damage'
+      | 'fuel'
   ) => void;
 }
 
@@ -116,6 +129,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   equipmentInspections = [],
   equipmentRequisitions = [],
   shiftSwaps = [],
+  stockItems = [],
+  stockMovements = [],
   damageRecords = [],
   fuelLogs = [],
   printedRecords = {},
@@ -179,6 +194,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const swapPendingCount = shiftSwaps.filter((s) => s.status === 'pending').length;
   const swapApprovedCount = shiftSwaps.filter((s) => s.status === 'approved').length;
   const swapRejectedCount = shiftSwaps.filter((s) => s.status === 'rejected').length;
+
+  const stockOkCount = stockItems.filter(
+    (item) => (Number(item.currentQty) || 0) > (Number(item.minQty) || 0)
+  ).length;
+  const stockLowCount = stockItems.filter((item) => {
+    const qty = Number(item.currentQty) || 0;
+    const min = Number(item.minQty) || 0;
+    return qty > 0 && qty <= min;
+  }).length;
+  const stockOutCount = stockItems.filter((item) => (Number(item.currentQty) || 0) <= 0).length;
 
   const damageUnresolvedCount = damageRecords.filter((d) => !d.resolved).length;
   const damageResolvedCount = damageRecords.filter((d) => d.resolved).length;
@@ -763,6 +788,63 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-700 hover:bg-violet-100 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300"
                 >
                   <span>ดูแบบเปลี่ยนเวร &amp; พิมพ์</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Module 6: EMS Stock Inventory */}
+            <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+              <div>
+                <div className="flex items-center gap-2">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-100 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300">
+                    <Boxes className="h-4.5 w-4.5" />
+                  </div>
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                      สต๊อกอุปกรณ์และเวชภัณฑ์กู้ชีพ
+                    </h3>
+                    <p className="text-[11px] text-slate-400 tabular-nums">
+                      ทั้งหมด {stockItems.length} รายการ · เคลื่อนไหว {stockMovements.length} ครั้ง
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-2.5 text-center dark:bg-slate-850">
+                  <div>
+                    <span className="block text-[10px] text-slate-400">ปกติ</span>
+                    <span className="font-mono tabular-nums text-sm font-extrabold text-emerald-600 dark:text-emerald-400">
+                      {stockOkCount}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-slate-400">ใกล้หมด</span>
+                    <span className="font-mono tabular-nums text-sm font-extrabold text-amber-600 dark:text-amber-400">
+                      {stockLowCount}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-slate-400">หมด/ติดลบ</span>
+                    <span className="font-mono tabular-nums text-sm font-extrabold text-red-600 dark:text-red-400">
+                      {stockOutCount}
+                    </span>
+                  </div>
+                </div>
+
+                {stockMovements[0] && (
+                  <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    ล่าสุด: {stockMovements[0].itemName} ({stockMovements[0].qtyChange > 0 ? `+${stockMovements[0].qtyChange}` : stockMovements[0].qtyChange} {stockMovements[0].unit})
+                  </p>
+                )}
+              </div>
+
+              {onNavigateView && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateView('stock')}
+                  className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 py-2 text-xs font-bold text-teal-700 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-300"
+                >
+                  <span>จัดการสต๊อก &amp; ประวัติรับจ่าย</span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               )}

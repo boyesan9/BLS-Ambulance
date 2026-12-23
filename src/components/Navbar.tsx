@@ -23,9 +23,18 @@ import {
   PackagePlus,
   Briefcase,
   ArrowLeftRight,
+  Boxes,
 } from 'lucide-react';
 
-export type AppViewMode = 'form' | 'equipment' | 'requisition' | 'shift_swap' | 'dashboard' | 'damage' | 'fuel';
+export type AppViewMode =
+  | 'form'
+  | 'equipment'
+  | 'requisition'
+  | 'stock'
+  | 'shift_swap'
+  | 'dashboard'
+  | 'damage'
+  | 'fuel';
 
 interface NavbarProps {
   currentUser: UserProfile;
@@ -82,6 +91,15 @@ export const Navbar: React.FC<NavbarProps> = ({
       navLabel: 'เบิกอุปกรณ์',
       subLabel: '56 รายการ/ใบเบิก',
       icon: PackagePlus,
+      badge: null,
+    },
+    {
+      id: 'stock' as AppViewMode,
+      category: 'check',
+      label: 'สต๊อกอุปกรณ์และเวชภัณฑ์กู้ชีพ',
+      navLabel: 'สต๊อกกู้ชีพ',
+      subLabel: 'รับเข้า/เบิกจ่าย/คงเหลือ',
+      icon: Boxes,
       badge: null,
     },
     {
@@ -399,7 +417,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         aria-label="แถบเมนูหลักสำหรับโทรศัพท์"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/90 bg-white/95 dark:border-slate-800/90 dark:bg-slate-900/95 backdrop-blur-lg shadow-2xl px-2 py-1 safe-area-bottom"
       >
-        <div className={`grid ${visibleNavItems.length === 6 ? 'grid-cols-7' : 'grid-cols-8'} gap-0.5 max-w-xl mx-auto`}>
+        <div className="flex items-stretch overflow-x-auto gap-0.5 max-w-2xl mx-auto">
           {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentView === item.id;
@@ -408,7 +426,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => handleNavClick(item.id)}
-                className={`relative flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl transition-all active:scale-95 ${
+                className={`relative flex flex-1 min-w-[56px] shrink-0 flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all active:scale-95 ${
                   isActive
                     ? 'text-sky-600 dark:text-sky-400 font-bold bg-sky-50/70 dark:bg-sky-950/40'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 font-medium'
@@ -429,6 +447,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                     ? 'อุปกรณ์'
                     : item.id === 'requisition'
                     ? 'เบิกของ'
+                    : item.id === 'stock'
+                    ? 'สต๊อก'
                     : item.id === 'shift_swap'
                     ? 'เปลี่ยนเวร'
                     : item.id === 'dashboard'
@@ -448,7 +468,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={() => setMobileDrawerOpen(true)}
-            className={`relative flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl transition-all active:scale-95 ${
+            className={`relative flex flex-1 min-w-[56px] shrink-0 flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all active:scale-95 ${
               mobileDrawerOpen
                 ? 'text-sky-600 dark:text-sky-400 font-bold bg-sky-50/70 dark:bg-sky-950/40'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 font-medium'
@@ -575,7 +595,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       </h4>
                       <p className="text-[10px] text-emerald-700 dark:text-emerald-300">
                         {sheetsConnected
-                          ? 'เชื่อมต่อพร้อมบันทึกอัตโนมัติ 12 แท็บ'
+                          ? 'เชื่อมต่อพร้อมบันทึกอัตโนมัติ 14 แท็บ'
                           : 'ยังไม่ได้ตั้งค่าสเปรดชีตส่วนกลาง'}
                       </p>
                     </div>

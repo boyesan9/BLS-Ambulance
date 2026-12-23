@@ -14,6 +14,9 @@ import {
   EquipmentRequisitionStatus,
   ShiftSwapRecord,
   ShiftSwapStatus,
+  StockItemRecord,
+  StockMovementRecord,
+  StockMovementType,
   PrintRecordMeta,
 } from './types';
 import {
@@ -57,6 +60,15 @@ import {
   saveShiftSwap,
   saveAllShiftSwaps,
   deleteShiftSwap,
+  getStoredStockItems,
+  saveStockItem,
+  saveAllStockItems,
+  deleteStockItem,
+  getStoredStockMovements,
+  saveAllStockMovements,
+  applyStockMovement,
+  deductStockFromRequisition,
+  syncAllRequisitionsToStock,
   getStoredPrintedRecords,
   savePrintedRecords,
   markRecordsAsPrinted,
@@ -68,6 +80,7 @@ import { Footer } from './components/Footer';
 import { InspectionForm } from './components/InspectionForm';
 import { EquipmentChecklistView } from './components/EquipmentChecklistView';
 import { EquipmentRequisitionView } from './components/EquipmentRequisitionView';
+import { StockInventoryView } from './components/StockInventoryView';
 import {
   ShiftSwapView,
   ShiftSwapPrintStandalonePage,
@@ -111,6 +124,9 @@ import {
   syncRequisitionsToSheet,
   syncShiftSwapsToSheet,
   syncPrintHistoryToSheet,
+  syncStockItemsToSheet,
+  syncStockMovementsToSheet,
+  appendStockMovementToSheet,
 } from './services/googleSheets';
 import {
   uploadInspectionMediaToDrive,
@@ -153,6 +169,10 @@ function MainApp() {
     getStoredEquipmentRequisitions()
   );
   const [shiftSwaps, setShiftSwaps] = useState<ShiftSwapRecord[]>(() => getStoredShiftSwaps());
+  const [stockItems, setStockItems] = useState<StockItemRecord[]>(() => getStoredStockItems());
+  const [stockMovements, setStockMovements] = useState<StockMovementRecord[]>(() =>
+    getStoredStockMovements()
+  );
   const [printedRecords, setPrintedRecords] = useState<Record<string, PrintRecordMeta>>(() =>
     getStoredPrintedRecords()
   );
@@ -522,6 +542,8 @@ function MainApp() {
     exactEquipmentItemIds?: string[];
     equipmentRequisitions?: EquipmentRequisitionRecord[];
     shiftSwaps?: ShiftSwapRecord[];
+    stockItems?: StockItemRecord[];
+    stockMovements?: StockMovementRecord[];
     printedRecords?: Record<string, PrintRecordMeta>;
   }) => {
     if (data.vehicles) {
@@ -606,6 +628,14 @@ function MainApp() {
       setShiftSwaps(data.shiftSwaps);
       saveAllShiftSwaps(data.shiftSwaps);
     }
+    if (data.stockItems && data.stockItems.length > 0) {
+      setStockItems(data.stockItems);
+      saveAllStockItems(data.stockItems);
+    }
+    if (data.stockMovements) {
+      setStockMovements(data.stockMovements);
+      saveAllStockMovements(data.stockMovements);
+    }
     if (data.printedRecords && Object.keys(data.printedRecords).length > 0) {
       const mergedPrinted = mergePrintedRecords(getStoredPrintedRecords(), data.printedRecords);
       savePrintedRecords(mergedPrinted);
@@ -615,7 +645,7 @@ function MainApp() {
     setToastNotification({
       type: 'success',
       title: 'ดึงข้อมูลคืน (Sync Back) สำเร็จทุกฟังก์ชัน',
-      message: `กู้คืนข้อมูลครบถ้วนจาก Google Sheets (ตรวจสภาพ ${data.inspections?.length ?? data.inspectionsCount ?? 0} รายการ, อุปกรณ์ BLS ${data.equipmentInspections?.length || 0} รายการ, เบิกอุปกรณ์ ${data.equipmentRequisitions?.length || 0} ใบเบิก, เปลี่ยนเวร ${data.shiftSwaps?.length || 0} ใบ, รถ ${data.vehicles?.length || 0} คัน, เจ้าหน้าที่ ${data.staffList?.length || 0} คน, รอยรอบตัวรถ ${data.damageRecords?.length || 0} จุด, ประวัติน้ำมัน ${data.fuelLogs?.length || 0} รายการ)`,
+      message: `กู้คืนข้อมูลครบถ้วนจาก Google Sheets (ตรวจสภาพ ${data.inspections?.length ?? data.inspectionsCount ?? 0} รายการ, อุปกรณ์ BLS ${data.equipmentInspections?.length || 0} รายการ, เบิกอุปกรณ์ ${data.equipmentRequisitions?.length || 0} ใบเบิก, เปลี่ยนเวร ${data.shiftSwaps?.length || 0} ใบ, สต๊อก ${data.stockItems?.length || 0} รายการ, รถ ${data.vehicles?.length || 0} คัน, เจ้าหน้าที่ ${data.staffList?.length || 0} คน, รอยรอบตัวรถ ${data.damageRecords?.length || 0} จุด, ประวัติน้ำมัน ${data.fuelLogs?.length || 0} รายการ)`,
     });
   };
 
@@ -643,6 +673,8 @@ function MainApp() {
       const latestEq = getStoredEquipmentInspections();
       const latestReq = getStoredEquipmentRequisitions();
       const latestSwaps = getStoredShiftSwaps();
+      const latestStockItems = getStoredStockItems();
+      const latestStockMovements = getStoredStockMovements();
       const latestPrinted = getStoredPrintedRecords();
       const payload: MasterDatabasePayload = {
         inspections: fullInspections,
@@ -653,6 +685,8 @@ function MainApp() {
         equipmentInspections: latestEq,
         equipmentRequisitions: latestReq,
         shiftSwaps: latestSwaps,
+        stockItems: latestStockItems,
+        stockMovements: latestStockMovements,
         printedRecords: latestPrinted,
         spreadsheetId,
         spreadsheetUrl:
@@ -806,6 +840,14 @@ function MainApp() {
               setShiftSwaps(mergedDriveSwaps);
               saveAllShiftSwaps(mergedDriveSwaps);
             }
+            if (driveData.stockItems && driveData.stockItems.length > 0) {
+              setStockItems(driveData.stockItems);
+              saveAllStockItems(driveData.stockItems);
+            }
+            if (driveData.stockMovements && driveData.stockMovements.length > 0) {
+              setStockMovements(driveData.stockMovements);
+              saveAllStockMovements(driveData.stockMovements);
+            }
             if (driveData.printedRecords) {
               const mergedPrinted = mergePrintedRecords(
                 getStoredPrintedRecords(),
@@ -860,6 +902,8 @@ function MainApp() {
             pulled.equipmentInspections.length +
             pulled.equipmentRequisitions.length +
             pulled.shiftSwaps.length +
+            pulled.stockItems.length +
+            pulled.stockMovements.length +
             Object.keys(pulled.printedRecords || {}).length;
 
           // ป้องกันการล้างข้อมูลในเครื่องหากชีตยังไม่ถูกแชร์หรือยังไม่มีข้อมูลเริ่มต้น
@@ -1009,6 +1053,31 @@ function MainApp() {
               saveAllShiftSwaps(reconciledSwaps);
             }
 
+            if (pulled.stockItems.length > 0) {
+              setStockItems(pulled.stockItems);
+              saveAllStockItems(pulled.stockItems);
+            }
+            if (pulled.stockMovements.length > 0) {
+              setStockMovements(pulled.stockMovements);
+              saveAllStockMovements(pulled.stockMovements);
+            }
+
+            // Automatically ensure every requisition loaded from cloud is recorded in stock (allows negative balances)
+            const currentReqsForStock = getStoredEquipmentRequisitions();
+            let autoStockDeducted = false;
+            if (currentReqsForStock.length > 0) {
+              const autoSyncRes = syncAllRequisitionsToStock(
+                currentReqsForStock,
+                currentUser?.name || 'ระบบอัตโนมัติ',
+                currentUser?.role
+              );
+              if (autoSyncRes.deductedLinesCount > 0) {
+                autoStockDeducted = true;
+                setStockItems(autoSyncRes.items);
+                setStockMovements(autoSyncRes.movements);
+              }
+            }
+
             const mergedPrinted = mergePrintedRecords(
               getStoredPrintedRecords(),
               pulled.printedRecords || {}
@@ -1033,9 +1102,17 @@ function MainApp() {
             const latestEq = getStoredEquipmentInspections();
             const latestReq = getStoredEquipmentRequisitions();
             const latestSwaps = getStoredShiftSwaps();
-            driveStats = `(ตรวจสภาพ ${finalInspections.length} รายการ, อุปกรณ์ BLS ${latestEq.length} รายการ, เบิกอุปกรณ์ ${latestReq.length} ใบเบิก, เปลี่ยนเวร ${latestSwaps.length} ใบ, รถ ${latestVehs.length} คัน, รอยตัวรถ ${latestDmg.length} จุด, น้ำมัน ${latestFuel.length} รายการ)`;
+            const latestStockItems = getStoredStockItems();
+            const latestStockMovements = getStoredStockMovements();
+            driveStats = `(ตรวจสภาพ ${finalInspections.length} รายการ, อุปกรณ์ BLS ${latestEq.length} รายการ, เบิกอุปกรณ์ ${latestReq.length} ใบเบิก, เปลี่ยนเวร ${latestSwaps.length} ใบ, สต๊อก ${latestStockItems.length} รายการ, รถ ${latestVehs.length} คัน, รอยตัวรถ ${latestDmg.length} จุด, น้ำมัน ${latestFuel.length} รายการ)`;
 
             if (activeToken || bridgeActive) {
+              if (autoStockDeducted) {
+                Promise.allSettled([
+                  syncStockItemsToSheet(resolvedSheetId, latestStockItems, activeToken),
+                  syncStockMovementsToSheet(resolvedSheetId, latestStockMovements, activeToken),
+                ]).catch((err) => console.warn('Auto requisition stock sync warning:', err));
+              }
               const snapshotPayload: MasterDatabasePayload = {
                 inspections: finalInspections,
                 vehicles: latestVehs,
@@ -1045,6 +1122,8 @@ function MainApp() {
                 equipmentInspections: latestEq,
                 equipmentRequisitions: latestReq,
                 shiftSwaps: latestSwaps,
+                stockItems: latestStockItems,
+                stockMovements: latestStockMovements,
                 printedRecords: mergedPrinted,
                 spreadsheetId: resolvedSheetId,
                 spreadsheetUrl: updatedConf.spreadsheetUrl,
@@ -2636,6 +2715,17 @@ function MainApp() {
       const preSaved = saveEquipmentRequisition(recordToSave);
       setEquipmentRequisitions(preSaved);
 
+      // Immediately deduct requisitioned items from EMS stock (allowing negative balances)
+      const stockDeductRes = deductStockFromRequisition(
+        recordToSave,
+        currentUser?.name || recordToSave.requesterName,
+        currentUser?.role || recordToSave.requesterRole
+      );
+      if (stockDeductRes.deductedCount > 0) {
+        setStockItems(stockDeductRes.items);
+        setStockMovements(stockDeductRes.movements);
+      }
+
       const isAdmin = currentUser?.role === 'admin';
       const syncErrors: string[] = [];
       let apiActivationUrl: string | undefined;
@@ -2649,7 +2739,16 @@ function MainApp() {
           recordToSave.googleSheetsSyncStatus = 'synced';
           const updated = saveEquipmentRequisition(recordToSave);
           setEquipmentRequisitions(updated);
-          await syncRequisitionsToSheet(spreadsheetId, updated, activeToken);
+          const syncTasks: Promise<unknown>[] = [
+            syncRequisitionsToSheet(spreadsheetId, updated, activeToken),
+          ];
+          if (stockDeductRes.deductedCount > 0) {
+            syncTasks.push(
+              syncStockItemsToSheet(spreadsheetId, stockDeductRes.items, activeToken),
+              syncStockMovementsToSheet(spreadsheetId, stockDeductRes.movements, activeToken)
+            );
+          }
+          await Promise.allSettled(syncTasks);
           void saveCurrentDatabaseSnapshotToDrive(activeToken);
         } catch (sheetErr: any) {
           recordToSave.googleSheetsSyncStatus = 'pending';
@@ -2661,40 +2760,45 @@ function MainApp() {
         }
       }
 
+      const stockNote =
+        stockDeductRes.deductedCount > 0
+          ? ` · ตัดสต๊อก ${stockDeductRes.deductedCount} รายการแล้ว`
+          : '';
+
       logSystemActivityAndSyncSheets(
         'บันทึกใบเบิกอุปกรณ์',
         'เบิกอุปกรณ์และเวชภัณฑ์',
         `${record.requisitionNo} · ${record.teamLabel}`,
-        `ผู้ขอเบิก: ${record.requesterName} · ${record.totalItemTypes} รายการ (${record.totalQuantity} ชิ้น/หน่วย)`
+        `ผู้ขอเบิก: ${record.requesterName} · ${record.totalItemTypes} รายการ (${record.totalQuantity} ชิ้น/หน่วย)${stockNote}`
       );
 
       if (!isAdmin) {
         setToastNotification({
           type: 'success',
-          title: 'ส่งใบเบิกอุปกรณ์สำเร็จ!',
-          message: `บันทึกใบเบิกเลขที่ ${record.requisitionNo} (${record.totalItemTypes} รายการ, ${record.totalQuantity} หน่วย) เรียบร้อยแล้ว`,
+          title: 'ส่งใบเบิกอุปกรณ์และตัดสต๊อกสำเร็จ!',
+          message: `บันทึกใบเบิกเลขที่ ${record.requisitionNo} (${record.totalItemTypes} รายการ, ${record.totalQuantity} หน่วย)${stockNote} เรียบร้อยแล้ว`,
         });
       } else if (syncErrors.length > 0) {
         setToastNotification({
           type: 'error',
           title: 'บันทึกใบเบิกในเครื่องแล้ว แต่ซิงค์ Cloud ขัดข้อง',
-          message: `บันทึกใบเบิก ${record.requisitionNo} แล้ว แต่ ${syncErrors.join(' | ')}`,
+          message: `บันทึกใบเบิก ${record.requisitionNo} แล้ว${stockNote} แต่ ${syncErrors.join(' | ')}`,
           linkUrl: apiActivationUrl || googleSheetsConfig.spreadsheetUrl,
           linkText: apiActivationUrl ? 'เปิดหน้าเปิดใช้งาน API ใน Google Cloud' : 'ตรวจสอบการเชื่อมต่อ Google',
         });
       } else if (canWriteCloud) {
         setToastNotification({
           type: 'success',
-          title: 'บันทึกใบเบิกอุปกรณ์และซิงค์ครบถ้วน!',
-          message: `บันทึกใบเบิก ${record.requisitionNo} (${record.totalItemTypes} รายการ) ลง Google Sheets & Google Drive เรียบร้อยแล้ว`,
+          title: 'บันทึกใบเบิกอุปกรณ์และตัดสต๊อกครบถ้วน!',
+          message: `บันทึกใบเบิก ${record.requisitionNo} (${record.totalItemTypes} รายการ)${stockNote} ลง Google Sheets & Google Drive เรียบร้อยแล้ว`,
           linkUrl: googleSheetsConfig.spreadsheetUrl,
           linkText: 'เปิดดูใน Google Sheets',
         });
       } else {
         setToastNotification({
           type: 'success',
-          title: 'ส่งใบเบิกอุปกรณ์สำเร็จ!',
-          message: `บันทึกใบเบิกเลขที่ ${record.requisitionNo} (${record.totalItemTypes} รายการ, ${record.totalQuantity} หน่วย) เรียบร้อยแล้ว`,
+          title: 'ส่งใบเบิกอุปกรณ์และตัดสต๊อกสำเร็จ!',
+          message: `บันทึกใบเบิกเลขที่ ${record.requisitionNo} (${record.totalItemTypes} รายการ, ${record.totalQuantity} หน่วย)${stockNote} เรียบร้อยแล้ว`,
         });
       }
     } catch (err: any) {
@@ -2729,13 +2833,41 @@ function MainApp() {
         : {}),
     };
 
+    const wasAlreadyDispensed = target.status === 'dispensed';
     const updated = saveEquipmentRequisition(updatedItem);
     setEquipmentRequisitions(updated);
+
+    let stockSummaryText = '';
+    let latestStockItemsAfterDeduct: StockItemRecord[] | null = null;
+    let latestStockMovementsAfterDeduct: StockMovementRecord[] | null = null;
+    if (status === 'dispensed' && !wasAlreadyDispensed && currentUser) {
+      const deductRes = deductStockFromRequisition(
+        updatedItem,
+        currentUser.name,
+        currentUser.role
+      );
+      if (deductRes.deductedCount > 0) {
+        setStockItems(deductRes.items);
+        setStockMovements(deductRes.movements);
+        latestStockItemsAfterDeduct = deductRes.items;
+        latestStockMovementsAfterDeduct = deductRes.movements;
+        stockSummaryText = ` · ตัดสต๊อกอัตโนมัติ ${deductRes.deductedCount} รายการ`;
+      }
+      if (deductRes.skippedItems.length > 0) {
+        stockSummaryText += ` (ข้าม ${deductRes.skippedItems.length} รายการที่สต๊อกไม่พอ)`;
+      }
+    }
 
     const { token, spreadsheetId, bridgeActive } = await ensureTokenAndSheet(false);
     if ((token || bridgeActive) && spreadsheetId) {
       try {
         await syncRequisitionsToSheet(spreadsheetId, updated, token || '');
+        if (latestStockItemsAfterDeduct && latestStockMovementsAfterDeduct) {
+          await Promise.allSettled([
+            syncStockItemsToSheet(spreadsheetId, latestStockItemsAfterDeduct, token || ''),
+            syncStockMovementsToSheet(spreadsheetId, latestStockMovementsAfterDeduct, token || ''),
+          ]);
+        }
         void saveCurrentDatabaseSnapshotToDrive(token || '');
       } catch (err: any) {
         console.warn('Update requisition status sync warning:', err?.message || err);
@@ -2748,14 +2880,199 @@ function MainApp() {
       'อัปเดตสถานะใบเบิกอุปกรณ์',
       'เบิกอุปกรณ์และเวชภัณฑ์',
       `${target.requisitionNo} (${target.teamLabel})`,
-      `เปลี่ยนสถานะเป็น: ${statusText}`
+      `เปลี่ยนสถานะเป็น: ${statusText}${stockSummaryText}`
     );
 
     setToastNotification({
       type: 'success',
       title: 'อัปเดตสถานะใบเบิกแล้ว',
-      message: `ใบเบิก ${target.requisitionNo} เปลี่ยนสถานะเป็น "${statusText}" เรียบร้อยแล้ว`,
+      message: `ใบเบิก ${target.requisitionNo} เปลี่ยนสถานะเป็น "${statusText}"${stockSummaryText}`,
     });
+  };
+
+  // ============================================
+  // EMS Stock Inventory Handlers
+  // ============================================
+  const handleSaveStockItem = async (item: StockItemRecord, isNew: boolean) => {
+    if (currentUser?.role !== 'admin') return;
+    const updated = saveStockItem(item);
+    setStockItems(updated);
+
+    const { token, spreadsheetId, bridgeActive } = await ensureTokenAndSheet(false);
+    if ((token || bridgeActive) && spreadsheetId) {
+      try {
+        await syncStockItemsToSheet(spreadsheetId, updated, token || '');
+        void saveCurrentDatabaseSnapshotToDrive(token || '');
+      } catch (err: any) {
+        console.warn('Stock item sync warning:', err?.message || err);
+      }
+    }
+
+    logSystemActivityAndSyncSheets(
+      isNew ? 'เพิ่มรายการสต๊อกใหม่' : 'แก้ไขรายการสต๊อก',
+      'สต๊อกอุปกรณ์และเวชภัณฑ์กู้ชีพ',
+      `${item.code || ''} ${item.name}`.trim(),
+      `คงเหลือ ${item.currentQty} ${item.unit} (ขั้นต่ำ ${item.minQty})`
+    );
+
+    setToastNotification({
+      type: 'success',
+      title: isNew ? 'เพิ่มรายการสต๊อกแล้ว' : 'บันทึกการแก้ไขแล้ว',
+      message: `${item.name} (${item.currentQty} ${item.unit})`,
+    });
+  };
+
+  const handleDeleteStockItem = async (id: string) => {
+    if (currentUser?.role !== 'admin') return;
+    const target = stockItems.find((i) => i.id === id);
+    const updated = deleteStockItem(id);
+    setStockItems(updated);
+
+    const { token, spreadsheetId, bridgeActive } = await ensureTokenAndSheet(false);
+    if ((token || bridgeActive) && spreadsheetId) {
+      try {
+        await syncStockItemsToSheet(spreadsheetId, updated, token || '');
+        void saveCurrentDatabaseSnapshotToDrive(token || '');
+      } catch (err: any) {
+        console.warn('Delete stock item sync warning:', err?.message || err);
+      }
+    }
+
+    logSystemActivityAndSyncSheets(
+      'ลบรายการสต๊อก',
+      'สต๊อกอุปกรณ์และเวชภัณฑ์กู้ชีพ',
+      target ? `${target.code || ''} ${target.name}`.trim() : id,
+      'ลบรายการออกจากคลังสต๊อก'
+    );
+
+    setToastNotification({
+      type: 'info',
+      title: 'ลบรายการสต๊อกแล้ว',
+      message: target ? `ลบ "${target.name}" เรียบร้อยแล้ว` : 'ลบรายการสต๊อกเรียบร้อยแล้ว',
+    });
+  };
+
+  const handleRecordStockMovement = (params: {
+    itemId: string;
+    type: StockMovementType;
+    amount: number;
+    refNo?: string;
+    recipientOrSource?: string;
+    note?: string;
+    lotNumber?: string;
+    expiryDate?: string;
+  }): { ok: boolean; error?: string } => {
+    if (!currentUser || currentUser.role === 'executive') {
+      return { ok: false, error: 'บัญชีนี้ไม่มีสิทธิ์บันทึกรายการสต๊อก' };
+    }
+    if ((params.type === 'in' || params.type === 'adjust') && currentUser.role !== 'admin') {
+      return { ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่รับเข้าหรือปรับยอดได้' };
+    }
+
+    const res = applyStockMovement({
+      ...params,
+      operatorName: currentUser.name,
+      operatorRole: currentUser.role,
+    });
+
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+
+    setStockItems(res.items);
+    setStockMovements(res.movements);
+
+    void (async () => {
+      const { token, spreadsheetId, bridgeActive } = await ensureTokenAndSheet(false);
+      if ((token || bridgeActive) && spreadsheetId) {
+        try {
+          const tasks: Promise<unknown>[] = [
+            syncStockItemsToSheet(spreadsheetId, res.items, token || ''),
+          ];
+          if (res.movement) {
+            tasks.push(appendStockMovementToSheet(spreadsheetId, res.movement, token || ''));
+          }
+          await Promise.allSettled(tasks);
+          void saveCurrentDatabaseSnapshotToDrive(token || '');
+        } catch (err: any) {
+          console.warn('Stock movement sync warning:', err?.message || err);
+        }
+      }
+    })();
+
+    const actionTitle =
+      params.type === 'in'
+        ? 'รับเข้าสต๊อกสำเร็จ'
+        : params.type === 'out'
+        ? 'เบิกจ่าย/ตัดสต๊อกสำเร็จ'
+        : 'ปรับยอดสต๊อกสำเร็จ';
+
+    if (res.updatedItem && res.movement) {
+      logSystemActivityAndSyncSheets(
+        actionTitle,
+        'สต๊อกอุปกรณ์และเวชภัณฑ์กู้ชีพ',
+        res.updatedItem.name,
+        `${res.movement.qtyBefore} → ${res.movement.qtyAfter} ${res.updatedItem.unit}`
+      );
+      setToastNotification({
+        type: 'success',
+        title: actionTitle,
+        message: `${res.updatedItem.name}: คงเหลือ ${res.movement.qtyAfter} ${res.updatedItem.unit}`,
+      });
+    }
+
+    return { ok: true };
+  };
+
+  const handleSyncRequisitionsToStock = async () => {
+    if (!currentUser || currentUser.role === 'executive') return null;
+    const latestReqs = getStoredEquipmentRequisitions();
+    const res = syncAllRequisitionsToStock(latestReqs, currentUser.name, currentUser.role, {
+      dryRun: false,
+    });
+
+    if (res.deductedLinesCount > 0) {
+      setStockItems(res.items);
+      setStockMovements(res.movements);
+
+      const { token, spreadsheetId, bridgeActive } = await ensureTokenAndSheet(false);
+      if ((token || bridgeActive) && spreadsheetId) {
+        try {
+          await Promise.allSettled([
+            syncStockItemsToSheet(spreadsheetId, res.items, token || ''),
+            syncStockMovementsToSheet(spreadsheetId, res.movements, token || ''),
+          ]);
+          void saveCurrentDatabaseSnapshotToDrive(token || '');
+        } catch (err: any) {
+          console.warn('Batch requisition stock sync warning:', err?.message || err);
+        }
+      }
+
+      logSystemActivityAndSyncSheets(
+        'ตรวจสอบและตัดสต๊อกใบเบิกย้อนหลัง',
+        'สต๊อกอุปกรณ์และเวชภัณฑ์กู้ชีพ',
+        `ตัดสต๊อก ${res.processedRequisitionsCount} ใบเบิก (${res.deductedLinesCount} รายการ)`,
+        res.negativeResultCount > 0
+          ? `มียอดคงเหลือติดลบ ${res.negativeResultCount} รายการ (อนุญาตให้บันทึกตามจริง)`
+          : 'บันทึกครบถ้วนและซิงค์ Cloud แล้ว'
+      );
+
+      setToastNotification({
+        type: 'success',
+        title: 'บันทึกตัดสต๊อกใบเบิกสำเร็จ',
+        message: `ตัดสต๊อก ${res.processedRequisitionsCount} ใบเบิก (${res.deductedLinesCount} รายการ)${
+          res.negativeResultCount > 0 ? ` · ติดลบ ${res.negativeResultCount} รายการ` : ''
+        }`,
+      });
+    } else {
+      setToastNotification({
+        type: 'info',
+        title: 'ข้อมูลสต๊อกเป็นปัจจุบันแล้ว',
+        message: 'ไม่พบใบเบิกที่ตกค้างในการตัดสต๊อก',
+      });
+    }
+
+    return res;
   };
 
   const handleDeleteEquipmentRequisition = async (id: string) => {
@@ -3134,6 +3451,22 @@ function MainApp() {
           />
         )}
 
+        {currentView === 'stock' && (
+          <StockInventoryView
+            currentUser={currentUser}
+            stockItems={stockItems}
+            stockMovements={stockMovements}
+            onSaveItem={handleSaveStockItem}
+            onDeleteItem={handleDeleteStockItem}
+            onRecordMovement={handleRecordStockMovement}
+            onRefreshCloud={handleTriggerSyncBack}
+            isSyncing={isSyncingGSheets}
+            onGoToRequisition={() => setCurrentView('requisition')}
+            equipmentRequisitions={equipmentRequisitions}
+            onSyncRequisitionsToStock={handleSyncRequisitionsToStock}
+          />
+        )}
+
         {currentView === 'shift_swap' && (
           <ShiftSwapView
             currentUser={currentUser}
@@ -3191,6 +3524,8 @@ function MainApp() {
             equipmentInspections={equipmentInspections}
             equipmentRequisitions={equipmentRequisitions}
             shiftSwaps={shiftSwaps}
+            stockItems={stockItems}
+            stockMovements={stockMovements}
             damageRecords={damageRecords}
             fuelLogs={fuelLogs}
             printedRecords={printedRecords}
@@ -3306,6 +3641,8 @@ function MainApp() {
           equipmentInspections={equipmentInspections}
           equipmentRequisitions={equipmentRequisitions}
           shiftSwaps={shiftSwaps}
+          stockItems={stockItems}
+          stockMovements={stockMovements}
           onSyncBackData={handleSyncBackData}
         />
       )}

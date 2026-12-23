@@ -804,6 +804,8 @@ function normalizeMasterDbPlates(rawData: any): MasterDatabasePayload {
       ? rawData.equipmentRequisitions.map(fixPlate)
       : [],
     shiftSwaps: Array.isArray(rawData.shiftSwaps) ? rawData.shiftSwaps : [],
+    stockItems: Array.isArray(rawData.stockItems) ? rawData.stockItems : undefined,
+    stockMovements: Array.isArray(rawData.stockMovements) ? rawData.stockMovements : undefined,
     printedRecords:
       rawData.printedRecords && typeof rawData.printedRecords === 'object'
         ? rawData.printedRecords

@@ -9,6 +9,8 @@ import {
   EquipmentInspectionRecord,
   EquipmentRequisitionRecord,
   ShiftSwapRecord,
+  StockItemRecord,
+  StockMovementRecord,
   PrintRecordMeta,
 } from '../types';
 import {
@@ -29,6 +31,8 @@ import {
   PackageCheck,
   PackagePlus,
   ArrowLeftRight,
+  Boxes,
+  History,
   Printer,
   Copy,
   Check,
@@ -52,6 +56,8 @@ import {
   syncRequisitionsToSheet,
   syncShiftSwapsToSheet,
   syncPrintHistoryToSheet,
+  syncStockItemsToSheet,
+  syncStockMovementsToSheet,
   INSPECTION_SHEET_TITLE,
   FOUR_SIDE_PHOTOS_SHEET_TITLE,
   VEHICLES_SHEET_TITLE,
@@ -63,6 +69,8 @@ import {
   REQUISITION_SHEET_TITLE,
   SHIFT_SWAP_SHEET_TITLE,
   PRINT_HISTORY_SHEET_TITLE,
+  STOCK_ITEMS_SHEET_TITLE,
+  STOCK_MOVEMENTS_SHEET_TITLE,
 } from '../services/googleSheets';
 import { uploadInspectionMediaToDrive, saveMasterDatabaseToDrive } from '../services/googleDrive';
 import { googleSignIn, getAccessToken } from '../services/firebaseAuth';
@@ -76,6 +84,8 @@ import {
   getStoredEquipmentInspections,
   getStoredEquipmentRequisitions,
   getStoredShiftSwaps,
+  getStoredStockItems,
+  getStoredStockMovements,
   getStoredPrintedRecords,
 } from '../services/storage';
 import {
@@ -105,6 +115,8 @@ interface GoogleSheetsModalProps {
   equipmentInspections?: EquipmentInspectionRecord[];
   equipmentRequisitions?: EquipmentRequisitionRecord[];
   shiftSwaps?: ShiftSwapRecord[];
+  stockItems?: StockItemRecord[];
+  stockMovements?: StockMovementRecord[];
   onSyncBackData?: (data: {
     vehicles: AmbulanceVehicle[];
     staffList: UserProfile[];
@@ -116,6 +128,8 @@ interface GoogleSheetsModalProps {
     exactEquipmentItemIds?: string[];
     equipmentRequisitions?: EquipmentRequisitionRecord[];
     shiftSwaps?: ShiftSwapRecord[];
+    stockItems?: StockItemRecord[];
+    stockMovements?: StockMovementRecord[];
     printedRecords?: Record<string, PrintRecordMeta>;
   }) => void;
 }
@@ -137,6 +151,8 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
   equipmentInspections,
   equipmentRequisitions,
   shiftSwaps,
+  stockItems,
+  stockMovements,
   onSyncBackData,
 }) => {
   const [spreadsheetId, setSpreadsheetId] = useState(config.spreadsheetId || DEFAULT_SPREADSHEET_ID);
@@ -366,6 +382,8 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
       const currentEquipment = equipmentInspections || getStoredEquipmentInspections();
       const currentRequisitions = equipmentRequisitions || getStoredEquipmentRequisitions();
       const currentShiftSwaps = shiftSwaps || getStoredShiftSwaps();
+      const currentStockItems = stockItems || getStoredStockItems();
+      const currentStockMovements = stockMovements || getStoredStockMovements();
       const currentPrinted = getStoredPrintedRecords();
 
       await Promise.all([
@@ -377,6 +395,8 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
         syncEquipmentInspectionsToSheet(res.spreadsheetId, currentEquipment, token),
         syncRequisitionsToSheet(res.spreadsheetId, currentRequisitions, token),
         syncShiftSwapsToSheet(res.spreadsheetId, currentShiftSwaps, token),
+        syncStockItemsToSheet(res.spreadsheetId, currentStockItems, token),
+        syncStockMovementsToSheet(res.spreadsheetId, currentStockMovements, token),
         syncPrintHistoryToSheet(
           res.spreadsheetId,
           {
@@ -400,14 +420,14 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
           module: 'ระบบภาพรวม',
           targetItem: res.spreadsheetId,
           operator: `${currentUser.name} (${currentUser.role === 'admin' ? 'Admin' : currentUser.role === 'executive' ? 'Executive' : 'Staff'})`,
-          details: `สร้างชีตครบทั้ง 12 แท็บ: ตรวจสภาพรถ, ถ่ายสภาพรถ 4 ด้าน, รถยนต์ส่วนกลาง (รถกู้ชีพ) (${vehicles.length} คัน), เจ้าหน้าที่ (${staffList.length} คน), รอยรอบคัน (${currentDamage.length} จุด), น้ำมัน (${currentFuel.length} รายการ), ตรวจอุปกรณ์ BLS (${currentEquipment.length} รายการ + รายวัน), เบิกอุปกรณ์ (${currentRequisitions.length} ใบเบิก), แบบเปลี่ยนเวร (${currentShiftSwaps.length} ใบ), ประวัติการพิมพ์รายงาน และ Audit Log`,
+          details: `สร้างชีตครบทั้ง 14 แท็บ: ตรวจสภาพรถ, ถ่ายสภาพรถ 4 ด้าน, รถยนต์ส่วนกลาง (รถกู้ชีพ) (${vehicles.length} คัน), เจ้าหน้าที่ (${staffList.length} คน), รอยรอบคัน (${currentDamage.length} จุด), น้ำมัน (${currentFuel.length} รายการ), ตรวจอุปกรณ์ BLS (${currentEquipment.length} รายการ + รายวัน), เบิกอุปกรณ์ (${currentRequisitions.length} ใบเบิก), แบบเปลี่ยนเวร (${currentShiftSwaps.length} ใบ), สต๊อกอุปกรณ์และเวชภัณฑ์ (${currentStockItems.length} รายการ), ประวัติรับจ่ายสต๊อก (${currentStockMovements.length} รายการ), ประวัติการพิมพ์รายงาน และ Audit Log`,
         },
         token
       );
 
       setStatusMessage({
         type: 'success',
-        text: 'สร้าง Google Spreadsheet ครบถ้วนทั้ง 12 แท็บ (รวมแบบเปลี่ยนเวร & ประวัติการพิมพ์รายงาน) และซิงค์ข้อมูลเริ่มต้นเรียบร้อยแล้ว!',
+        text: 'สร้าง Google Spreadsheet ครบถ้วนทั้ง 14 แท็บ (รวมสต๊อกอุปกรณ์และประวัติรับ-จ่าย) และซิงค์ข้อมูลเริ่มต้นเรียบร้อยแล้ว!',
       });
     } catch (err: any) {
       console.error(err);
@@ -480,6 +500,8 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
       const currentEquipment = equipmentInspections || getStoredEquipmentInspections();
       const currentRequisitions = equipmentRequisitions || getStoredEquipmentRequisitions();
       const currentShiftSwaps = shiftSwaps || getStoredShiftSwaps();
+      const currentStockItems = stockItems || getStoredStockItems();
+      const currentStockMovements = stockMovements || getStoredStockMovements();
       const currentPrinted = getStoredPrintedRecords();
 
       await Promise.all([
@@ -491,6 +513,8 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
         syncEquipmentInspectionsToSheet(cleanCurrentSheetId, currentEquipment, activeToken),
         syncRequisitionsToSheet(cleanCurrentSheetId, currentRequisitions, activeToken),
         syncShiftSwapsToSheet(cleanCurrentSheetId, currentShiftSwaps, activeToken),
+        syncStockItemsToSheet(cleanCurrentSheetId, currentStockItems, activeToken),
+        syncStockMovementsToSheet(cleanCurrentSheetId, currentStockMovements, activeToken),
         syncPrintHistoryToSheet(
           cleanCurrentSheetId,
           {
@@ -512,6 +536,8 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
           equipmentInspections: currentEquipment,
           equipmentRequisitions: currentRequisitions,
           shiftSwaps: currentShiftSwaps,
+          stockItems: currentStockItems,
+          stockMovements: currentStockMovements,
           printedRecords: currentPrinted,
           spreadsheetId: cleanCurrentSheetId,
           spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${cleanCurrentSheetId}/edit`,
@@ -530,7 +556,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
           module: 'ระบบภาพรวม',
           targetItem: `สเปรดชีต ${cleanCurrentSheetId.slice(0, 10)}...`,
           operator: `${currentUser.name} (${currentUser.role === 'admin' ? 'Admin' : currentUser.role === 'executive' ? 'Executive' : 'Staff'})`,
-          details: `ซิงค์ตรวจสภาพ ${count} รายการ, รถยนต์ส่วนกลาง (รถกู้ชีพ) ${vehicles.length} คัน, เจ้าหน้าที่ ${staffList.length} คน, รอยรอบคัน ${currentDamage.length} จุด, เติมน้ำมัน ${currentFuel.length} ครั้ง, อุปกรณ์ BLS ${currentEquipment.length} รายการ, เบิกอุปกรณ์ ${currentRequisitions.length} ใบเบิก, แบบเปลี่ยนเวร ${currentShiftSwaps.length} ใบ และประวัติสถานะการพิมพ์รายงาน`,
+          details: `ซิงค์ตรวจสภาพ ${count} รายการ, รถยนต์ส่วนกลาง (รถกู้ชีพ) ${vehicles.length} คัน, เจ้าหน้าที่ ${staffList.length} คน, รอยรอบคัน ${currentDamage.length} จุด, เติมน้ำมัน ${currentFuel.length} ครั้ง, อุปกรณ์ BLS ${currentEquipment.length} รายการ, เบิกอุปกรณ์ ${currentRequisitions.length} ใบเบิก, แบบเปลี่ยนเวร ${currentShiftSwaps.length} ใบ, สต๊อก ${currentStockItems.length} รายการ, ประวัติรับจ่ายสต๊อก ${currentStockMovements.length} รายการ และประวัติสถานะการพิมพ์รายงาน`,
         },
         activeToken
       );
@@ -549,7 +575,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
 
       setStatusMessage({
         type: 'success',
-        text: `ซิงค์ข้อมูลลง Google Sheets & โฟลเดอร์ Drive ครบถ้วนทั้ง 12 แท็บ (ตรวจสภาพ ${count}, รูปถ่าย 4 ด้าน ${count}, รถยนต์ส่วนกลาง (รถกู้ชีพ) ${vehicles.length}, เจ้าหน้าที่ ${staffList.length}, รอยรอบคัน ${currentDamage.length}, น้ำมัน ${currentFuel.length}, อุปกรณ์ BLS ${currentEquipment.length} + ประวัติจำนวนรายวัน, เบิกอุปกรณ์ ${currentRequisitions.length}, แบบเปลี่ยนเวร ${currentShiftSwaps.length} และประวัติการพิมพ์รายงาน พิมพ์แล้ว/ยังไม่พิมพ์)!`,
+        text: `ซิงค์ข้อมูลลง Google Sheets & โฟลเดอร์ Drive ครบถ้วนทั้ง 14 แท็บ (ตรวจสภาพ ${count}, รูปถ่าย 4 ด้าน ${count}, รถ ${vehicles.length}, เจ้าหน้าที่ ${staffList.length}, รอยรอบคัน ${currentDamage.length}, น้ำมัน ${currentFuel.length}, อุปกรณ์ BLS ${currentEquipment.length}, เบิกอุปกรณ์ ${currentRequisitions.length}, เปลี่ยนเวร ${currentShiftSwaps.length}, สต๊อก ${currentStockItems.length}, ประวัติรับจ่าย ${currentStockMovements.length} และประวัติการพิมพ์รายงาน)!`,
       });
     } catch (err: any) {
       setStatusMessage({
@@ -587,6 +613,8 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
         pulled.equipmentInspections.length +
         pulled.equipmentRequisitions.length +
         pulled.shiftSwaps.length +
+        pulled.stockItems.length +
+        pulled.stockMovements.length +
         Object.keys(pulled.printedRecords || {}).length;
 
       if (totalPulled === 0 && !activeToken && !bridgeReady) {
@@ -780,6 +808,14 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
               <div className="flex items-center gap-1.5 rounded-lg bg-white/80 p-1.5 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300">
                 <Printer className="h-3.5 w-3.5 text-teal-600 shrink-0" />
                 <span className="truncate">{PRINT_HISTORY_SHEET_TITLE}</span>
+              </div>
+              <div className="flex items-center gap-1.5 rounded-lg bg-white/80 p-1.5 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300">
+                <Boxes className="h-3.5 w-3.5 text-teal-600 shrink-0" />
+                <span className="truncate">{STOCK_ITEMS_SHEET_TITLE}</span>
+              </div>
+              <div className="flex items-center gap-1.5 rounded-lg bg-white/80 p-1.5 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300">
+                <History className="h-3.5 w-3.5 text-sky-600 shrink-0" />
+                <span className="truncate">{STOCK_MOVEMENTS_SHEET_TITLE}</span>
               </div>
             </div>
           </div>

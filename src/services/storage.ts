@@ -8,9 +8,13 @@ import {
   EquipmentInspectionRecord,
   EquipmentRequisitionRecord,
   ShiftSwapRecord,
+  StockItemRecord,
+  StockMovementRecord,
+  StockMovementType,
   PrintRecordMeta,
 } from '../types';
 import { createFreshChecklist } from '../data/defaultChecklist';
+import { EQUIPMENT_REQUISITION_CATALOG } from '../data/equipmentRequisition';
 
 const VEHICLES_STORAGE_KEY = 'bls_vehicles_fleet_v1';
 const INSPECTIONS_STORAGE_KEY = 'bls_inspections_history_v1';
@@ -669,6 +673,8 @@ export function resetToInitialDemoData() {
     localStorage.removeItem(EQUIPMENT_INSPECTIONS_KEY);
     localStorage.removeItem(EQUIPMENT_REQUISITIONS_KEY);
     localStorage.removeItem(SHIFT_SWAP_RECORDS_KEY);
+    localStorage.removeItem(STOCK_ITEMS_KEY);
+    localStorage.removeItem(STOCK_MOVEMENTS_KEY);
     localStorage.removeItem(PRINTED_RECORDS_KEY);
     idbClearAllInspections().catch(() => {});
   } catch (e) {
@@ -1484,3 +1490,467 @@ export function deleteShiftSwap(id: string): ShiftSwapRecord[] {
     return getStoredShiftSwaps();
   }
 }
+
+// ============================================
+// สต๊อกอุปกรณ์และเวชภัณฑ์กู้ชีพ (EMS Inventory)
+// ============================================
+const STOCK_ITEMS_KEY = 'bls_stock_items_v1';
+const STOCK_MOVEMENTS_KEY = 'bls_stock_movements_v1';
+const DEFAULT_STOCK_LOCATION = 'คลังกู้ชีพ อบต.หงษ์เจริญ';
+
+function inferDefaultMinQty(unit: string, name: string): number {
+  if (name.includes('ออกซิเจน') || name.includes('AED') || name.includes('เฝือก') || name.includes('คลอด')) {
+    return 1;
+  }
+  if (unit === 'กล่อง' || unit === 'แพ็ค' || unit === 'ม้วน') return 2;
+  if (unit === 'ขวด' || unit === 'หลอด' || unit === 'ชุด') return 2;
+  return 2;
+}
+
+export function createSeedStockItems(): StockItemRecord[] {
+  const nowStr = new Date().toLocaleString('th-TH');
+  return EQUIPMENT_REQUISITION_CATALOG.map((item, idx) => ({
+    id: item.id,
+    code: `EMS-${String(idx + 1).padStart(3, '0')}`,
+    category: item.category,
+    name: item.name,
+    unit: item.unit,
+    currentQty: 0,
+    minQty: inferDefaultMinQty(item.unit, item.name),
+    location: DEFAULT_STOCK_LOCATION,
+    isCustom: false,
+    updatedAt: nowStr,
+    googleSheetsSyncStatus: 'not_connected',
+  }));
+}
+
+export function getStoredStockItems(): StockItemRecord[] {
+  try {
+    const data = localStorage.getItem(STOCK_ITEMS_KEY);
+    if (!data) {
+      const seeded = createSeedStockItems();
+      safeLocalStorageSetItem(STOCK_ITEMS_KEY, JSON.stringify(seeded));
+      return seeded;
+    }
+    const parsed: StockItemRecord[] = JSON.parse(data);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      const seeded = createSeedStockItems();
+      safeLocalStorageSetItem(STOCK_ITEMS_KEY, JSON.stringify(seeded));
+      return seeded;
+    }
+    return parsed;
+  } catch (e) {
+    console.error('Error loading stock items from localStorage', e);
+    return createSeedStockItems();
+  }
+}
+
+export function saveAllStockItems(items: StockItemRecord[]) {
+  try {
+    safeLocalStorageSetItem(STOCK_ITEMS_KEY, JSON.stringify(items));
+  } catch (e) {
+    console.error('Error saving all stock items', e);
+  }
+}
+
+export function saveStockItem(item: StockItemRecord): StockItemRecord[] {
+  try {
+    const list = getStoredStockItems();
+    const idx = list.findIndex((i) => i.id === item.id);
+    if (idx >= 0) {
+      list[idx] = item;
+    } else {
+      list.push(item);
+    }
+    safeLocalStorageSetItem(STOCK_ITEMS_KEY, JSON.stringify(list));
+    return list;
+  } catch (e) {
+    console.error('Error saving stock item', e);
+    return getStoredStockItems();
+  }
+}
+
+export function deleteStockItem(id: string): StockItemRecord[] {
+  try {
+    const list = getStoredStockItems().filter((i) => i.id !== id);
+    safeLocalStorageSetItem(STOCK_ITEMS_KEY, JSON.stringify(list));
+    return list;
+  } catch (e) {
+    console.error('Error deleting stock item', e);
+    return getStoredStockItems();
+  }
+}
+
+export function getStoredStockMovements(): StockMovementRecord[] {
+  try {
+    const data = localStorage.getItem(STOCK_MOVEMENTS_KEY);
+    if (!data) return [];
+    const parsed: StockMovementRecord[] = JSON.parse(data);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    console.error('Error loading stock movements from localStorage', e);
+    return [];
+  }
+}
+
+export function saveAllStockMovements(records: StockMovementRecord[]) {
+  try {
+    safeLocalStorageSetItem(STOCK_MOVEMENTS_KEY, JSON.stringify(records));
+  } catch (e) {
+    console.error('Error saving all stock movements', e);
+  }
+}
+
+export function saveStockMovement(record: StockMovementRecord): StockMovementRecord[] {
+  try {
+    const list = getStoredStockMovements();
+    const idx = list.findIndex((r) => r.id === record.id);
+    if (idx >= 0) {
+      list[idx] = record;
+    } else {
+      list.unshift(record);
+    }
+    // Keep up to 1000 recent transactions to protect localStorage quota
+    const trimmed = list.slice(0, 1000);
+    safeLocalStorageSetItem(STOCK_MOVEMENTS_KEY, JSON.stringify(trimmed));
+    return trimmed;
+  } catch (e) {
+    console.error('Error saving stock movement', e);
+    return getStoredStockMovements();
+  }
+}
+
+function normalizeThaiStockText(input?: string): string {
+  return String(input || '')
+    .replace(/\u0e4d\u0e32/g, '\u0e33')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function getRequisitionLineMovementKey(refNo: string | undefined, itemId: string): string {
+  return `${normalizeThaiStockText(refNo)}::${itemId}`;
+}
+
+export function applyStockMovement(params: {
+  itemId: string;
+  type: StockMovementType;
+  amount: number; // for 'in'/'out'/'requisition_dispense' this is positive qty; for 'adjust' this is the target newQty
+  refNo?: string;
+  recipientOrSource?: string;
+  note?: string;
+  operatorName: string;
+  operatorRole?: UserProfile['role'];
+  lotNumber?: string;
+  expiryDate?: string;
+}): {
+  ok: boolean;
+  error?: string;
+  items: StockItemRecord[];
+  movements: StockMovementRecord[];
+  movement?: StockMovementRecord;
+  updatedItem?: StockItemRecord;
+} {
+  const items = getStoredStockItems();
+  const idx = items.findIndex((i) => i.id === params.itemId);
+  if (idx < 0) {
+    return {
+      ok: false,
+      error: 'ไม่พบรายการอุปกรณ์หรือเวชภัณฑ์นี้ในสต๊อก',
+      items,
+      movements: getStoredStockMovements(),
+    };
+  }
+
+  const target = items[idx];
+  const qtyBefore = Number(target.currentQty) || 0;
+  let qtyAfter = qtyBefore;
+  let qtyChange = 0;
+
+  if (params.type === 'in') {
+    const addQty = Math.max(0, Number(params.amount) || 0);
+    if (addQty <= 0) {
+      return {
+        ok: false,
+        error: 'กรุณาระบุจำนวนรับเข้ามากกว่า 0',
+        items,
+        movements: getStoredStockMovements(),
+      };
+    }
+    qtyAfter = qtyBefore + addQty;
+    qtyChange = addQty;
+  } else if (params.type === 'out' || params.type === 'requisition_dispense') {
+    const outQty = Math.max(0, Number(params.amount) || 0);
+    if (outQty <= 0) {
+      return {
+        ok: false,
+        error: 'กรุณาระบุจำนวนเบิกจ่ายมากกว่า 0',
+        items,
+        movements: getStoredStockMovements(),
+      };
+    }
+    // Allow negative stock balances as requested so every real usage/requisition is recorded
+    qtyAfter = qtyBefore - outQty;
+    qtyChange = -outQty;
+  } else {
+    // adjust sets the exact counted quantity (allow negative if explicitly entered)
+    const rawNewQty = Number(params.amount);
+    const newQty = Number.isNaN(rawNewQty) ? qtyBefore : rawNewQty;
+    qtyAfter = newQty;
+    qtyChange = newQty - qtyBefore;
+  }
+
+  const now = Date.now();
+  const nowStr = new Date(now).toLocaleString('th-TH');
+
+  const updatedItem: StockItemRecord = {
+    ...target,
+    currentQty: qtyAfter,
+    lotNumber: params.lotNumber !== undefined ? params.lotNumber : target.lotNumber,
+    expiryDate: params.expiryDate !== undefined ? params.expiryDate : target.expiryDate,
+    updatedAt: nowStr,
+    updatedBy: params.operatorName,
+    googleSheetsSyncStatus: 'pending',
+  };
+
+  const nextItems = [...items];
+  nextItems[idx] = updatedItem;
+  saveAllStockItems(nextItems);
+
+  const negativeNote =
+    qtyAfter < 0 && params.type !== 'in' ? ` (ยอดคงเหลือติดลบ ${qtyAfter} ${target.unit})` : '';
+  const finalNote = `${params.note || ''}${negativeNote}`.trim() || undefined;
+
+  const movement: StockMovementRecord = {
+    id: `stk-mv-${now}-${Math.random().toString(36).slice(2, 6)}`,
+    itemId: target.id,
+    itemName: target.name,
+    category: target.category,
+    unit: target.unit,
+    type: params.type,
+    qtyChange,
+    qtyBefore,
+    qtyAfter,
+    refNo: params.refNo,
+    recipientOrSource: params.recipientOrSource,
+    note: finalNote,
+    operatorName: params.operatorName,
+    operatorRole: params.operatorRole,
+    createdAt: now,
+    timestamp: nowStr,
+    googleSheetsSyncStatus: 'pending',
+  };
+
+  const nextMovements = saveStockMovement(movement);
+
+  return {
+    ok: true,
+    items: nextItems,
+    movements: nextMovements,
+    movement,
+    updatedItem,
+  };
+}
+
+export function deductStockFromRequisition(
+  requisition: EquipmentRequisitionRecord,
+  operatorName: string,
+  operatorRole?: UserProfile['role']
+): {
+  items: StockItemRecord[];
+  movements: StockMovementRecord[];
+  deductedCount: number;
+  skippedItems: string[];
+  newMovements: StockMovementRecord[];
+} {
+  const res = syncAllRequisitionsToStock([requisition], operatorName, operatorRole, {
+    dryRun: false,
+  });
+  return {
+    items: res.items,
+    movements: res.movements,
+    deductedCount: res.deductedLinesCount,
+    skippedItems: res.missingItems,
+    newMovements: res.newMovements,
+  };
+}
+
+export interface RequisitionStockPreviewLine {
+  requisitionId: string;
+  requisitionNo: string;
+  requestDateFormatted: string;
+  requesterName: string;
+  teamLabel: string;
+  itemId: string;
+  itemName: string;
+  unit: string;
+  qtyToDeduct: number;
+  qtyBefore: number;
+  qtyAfter: number;
+}
+
+export interface SyncRequisitionsToStockResult {
+  items: StockItemRecord[];
+  movements: StockMovementRecord[];
+  totalRequisitions: number;
+  alreadySyncedRequisitionsCount: number;
+  processedRequisitionsCount: number;
+  deductedLinesCount: number;
+  negativeResultCount: number;
+  missingItems: string[];
+  previewLines: RequisitionStockPreviewLine[];
+  newMovements: StockMovementRecord[];
+}
+
+export function syncAllRequisitionsToStock(
+  requisitions: EquipmentRequisitionRecord[],
+  operatorName: string,
+  operatorRole?: UserProfile['role'],
+  options?: { dryRun?: boolean }
+): SyncRequisitionsToStockResult {
+  const dryRun = Boolean(options?.dryRun);
+  const items = getStoredStockItems();
+  const existingMovements = getStoredStockMovements();
+
+  const recordedKeys = new Set<string>();
+  const recordedRefNos = new Set<string>();
+  for (const mv of existingMovements) {
+    if (mv.type === 'requisition_dispense' && mv.refNo) {
+      recordedKeys.add(getRequisitionLineMovementKey(mv.refNo, mv.itemId));
+      recordedRefNos.add(normalizeThaiStockText(mv.refNo));
+    }
+  }
+
+  const nextItems = items.map((item) => ({ ...item }));
+  const newMovements: StockMovementRecord[] = [];
+  const previewLines: RequisitionStockPreviewLine[] = [];
+  const missingItems: string[] = [];
+  let alreadySyncedRequisitionsCount = 0;
+  let processedRequisitionsCount = 0;
+  let deductedLinesCount = 0;
+  let negativeResultCount = 0;
+
+  const now = Date.now();
+  const nowStr = new Date(now).toLocaleString('th-TH');
+
+  // Sort oldest -> newest so qtyBefore/qtyAfter ledger progression is chronological
+  const sortedReqs = [...(requisitions || [])].sort(
+    (a, b) => (a.createdAt || 0) - (b.createdAt || 0)
+  );
+
+  for (const req of sortedReqs) {
+    const reqItems = Array.isArray(req.items) ? req.items : [];
+    const reqNo = (req.requisitionNo || req.id || '').trim();
+    if (!reqNo || reqItems.length === 0) continue;
+
+    let reqHadAnyNewLine = false;
+    let reqHadAnyExistingLine = false;
+
+    for (const reqLine of reqItems) {
+      const reqQty = Number(reqLine.requestedQty) || 0;
+      if (reqQty <= 0) continue;
+
+      let idx = nextItems.findIndex((s) => s.id === reqLine.id);
+      if (idx < 0) {
+        const normalizedLineName = normalizeThaiStockText(reqLine.name);
+        idx = nextItems.findIndex((s) => normalizeThaiStockText(s.name) === normalizedLineName);
+      }
+
+      if (idx < 0) {
+        missingItems.push(`${reqNo}: ${reqLine.name} (ไม่พบในคลังสต๊อก)`);
+        continue;
+      }
+
+      const target = nextItems[idx];
+      const dedupeKey = getRequisitionLineMovementKey(reqNo, target.id);
+      if (recordedKeys.has(dedupeKey)) {
+        reqHadAnyExistingLine = true;
+        continue;
+      }
+
+      recordedKeys.add(dedupeKey);
+      const qtyBefore = Number(target.currentQty) || 0;
+      const qtyAfter = qtyBefore - reqQty;
+      if (qtyAfter < 0) negativeResultCount += 1;
+
+      nextItems[idx] = {
+        ...target,
+        currentQty: qtyAfter,
+        updatedAt: nowStr,
+        updatedBy: operatorName,
+        googleSheetsSyncStatus: 'pending',
+      };
+
+      previewLines.push({
+        requisitionId: req.id,
+        requisitionNo: reqNo,
+        requestDateFormatted: req.requestDateFormatted || req.uploadTimestamp || '-',
+        requesterName: req.requesterName || '-',
+        teamLabel: req.teamLabel || '-',
+        itemId: target.id,
+        itemName: target.name,
+        unit: target.unit,
+        qtyToDeduct: reqQty,
+        qtyBefore,
+        qtyAfter,
+      });
+
+      const mv: StockMovementRecord = {
+        id: `stk-req-${now}-${deductedLinesCount}-${Math.random().toString(36).slice(2, 5)}`,
+        itemId: target.id,
+        itemName: target.name,
+        category: target.category,
+        unit: target.unit,
+        type: 'requisition_dispense',
+        qtyChange: -reqQty,
+        qtyBefore,
+        qtyAfter,
+        refNo: reqNo,
+        recipientOrSource: `${req.requesterName || '-'} (${req.teamLabel || '-'})`,
+        note:
+          qtyAfter < 0
+            ? `ตัดสต๊อกตามใบเบิก ${reqNo} (${req.requestDateFormatted || ''}) · คงเหลือติดลบ ${qtyAfter} ${target.unit}`.trim()
+            : `ตัดสต๊อกตามใบเบิก ${reqNo} (${req.requestDateFormatted || ''})`.trim(),
+        operatorName,
+        operatorRole,
+        createdAt: now + deductedLinesCount,
+        timestamp: nowStr,
+        googleSheetsSyncStatus: 'pending',
+      };
+
+      newMovements.push(mv);
+      deductedLinesCount += 1;
+      reqHadAnyNewLine = true;
+    }
+
+    if (reqHadAnyNewLine) {
+      processedRequisitionsCount += 1;
+    } else if (reqHadAnyExistingLine || recordedRefNos.has(normalizeThaiStockText(reqNo))) {
+      alreadySyncedRequisitionsCount += 1;
+    }
+  }
+
+  let finalItems = items;
+  let finalMovements = existingMovements;
+  if (!dryRun && newMovements.length > 0) {
+    finalItems = nextItems;
+    saveAllStockItems(finalItems);
+    finalMovements = [...newMovements.slice().reverse(), ...existingMovements].slice(0, 1000);
+    saveAllStockMovements(finalMovements);
+  }
+
+  return {
+    items: finalItems,
+    movements: finalMovements,
+    totalRequisitions: sortedReqs.length,
+    alreadySyncedRequisitionsCount,
+    processedRequisitionsCount,
+    deductedLinesCount,
+    negativeResultCount,
+    missingItems,
+    previewLines,
+    newMovements,
+  };
+}
+
+
