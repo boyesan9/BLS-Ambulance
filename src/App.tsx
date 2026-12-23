@@ -63,11 +63,13 @@ import {
   getStoredStockItems,
   saveStockItem,
   saveAllStockItems,
+  normalizeTopGauzeStockUnits,
   deleteStockItem,
   getStoredStockMovements,
   saveAllStockMovements,
   applyStockMovement,
   deductStockFromRequisition,
+  reconcileStockForEditedRequisition,
   syncAllRequisitionsToStock,
   getStoredPrintedRecords,
   savePrintedRecords,
@@ -629,8 +631,9 @@ function MainApp() {
       saveAllShiftSwaps(data.shiftSwaps);
     }
     if (data.stockItems && data.stockItems.length > 0) {
-      setStockItems(data.stockItems);
-      saveAllStockItems(data.stockItems);
+      const { items: normalizedStock } = normalizeTopGauzeStockUnits(data.stockItems);
+      setStockItems(normalizedStock);
+      saveAllStockItems(normalizedStock);
     }
     if (data.stockMovements) {
       setStockMovements(data.stockMovements);
@@ -841,8 +844,9 @@ function MainApp() {
               saveAllShiftSwaps(mergedDriveSwaps);
             }
             if (driveData.stockItems && driveData.stockItems.length > 0) {
-              setStockItems(driveData.stockItems);
-              saveAllStockItems(driveData.stockItems);
+              const { items: normalizedStock } = normalizeTopGauzeStockUnits(driveData.stockItems);
+              setStockItems(normalizedStock);
+              saveAllStockItems(normalizedStock);
             }
             if (driveData.stockMovements && driveData.stockMovements.length > 0) {
               setStockMovements(driveData.stockMovements);
@@ -1054,8 +1058,9 @@ function MainApp() {
             }
 
             if (pulled.stockItems.length > 0) {
-              setStockItems(pulled.stockItems);
-              saveAllStockItems(pulled.stockItems);
+              const { items: normalizedStock } = normalizeTopGauzeStockUnits(pulled.stockItems);
+              setStockItems(normalizedStock);
+              saveAllStockItems(normalizedStock);
             }
             if (pulled.stockMovements.length > 0) {
               setStockMovements(pulled.stockMovements);
@@ -2708,25 +2713,66 @@ function MainApp() {
   // BLS Equipment Requisition handlers
   const [isSubmittingRequisition, setIsSubmittingRequisition] = useState(false);
 
-  const handleSaveEquipmentRequisition = async (record: EquipmentRequisitionRecord) => {
+  const handleSaveEquipmentRequisition = async (
+    record: EquipmentRequisitionRecord,
+    isEdit = false
+  ) => {
+    const isAdmin = currentUser?.role === 'admin';
+    if (isEdit && !isAdmin) {
+      setToastNotification({
+        type: 'error',
+        title: 'ไม่มีสิทธิ์แก้ไขใบเบิก',
+        message: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถแก้ไขใบเบิกอุปกรณ์และเวชภัณฑ์ได้',
+      });
+      return;
+    }
+
     setIsSubmittingRequisition(true);
     try {
+      const previousRecord = isEdit
+        ? equipmentRequisitions.find((r) => r.id === record.id)
+        : undefined;
       let recordToSave = { ...record };
       const preSaved = saveEquipmentRequisition(recordToSave);
       setEquipmentRequisitions(preSaved);
 
-      // Immediately deduct requisitioned items from EMS stock (allowing negative balances)
-      const stockDeductRes = deductStockFromRequisition(
-        recordToSave,
-        currentUser?.name || recordToSave.requesterName,
-        currentUser?.role || recordToSave.requesterRole
-      );
-      if (stockDeductRes.deductedCount > 0) {
-        setStockItems(stockDeductRes.items);
-        setStockMovements(stockDeductRes.movements);
+      let latestStockItems: StockItemRecord[] | null = null;
+      let latestStockMovements: StockMovementRecord[] | null = null;
+      let stockChanged = false;
+      let stockDeductedCount = 0;
+
+      if (isEdit) {
+        const reconcileRes = reconcileStockForEditedRequisition(
+          previousRecord,
+          recordToSave,
+          currentUser?.name || recordToSave.requesterName,
+          currentUser?.role || recordToSave.requesterRole
+        );
+        stockChanged = reconcileRes.changed;
+        stockDeductedCount = reconcileRes.deductedCount;
+        if (reconcileRes.changed) {
+          setStockItems(reconcileRes.items);
+          setStockMovements(reconcileRes.movements);
+          latestStockItems = reconcileRes.items;
+          latestStockMovements = reconcileRes.movements;
+        }
+      } else {
+        // Immediately deduct requisitioned items from EMS stock (allowing negative balances)
+        const stockDeductRes = deductStockFromRequisition(
+          recordToSave,
+          currentUser?.name || recordToSave.requesterName,
+          currentUser?.role || recordToSave.requesterRole
+        );
+        stockChanged = stockDeductRes.deductedCount > 0;
+        stockDeductedCount = stockDeductRes.deductedCount;
+        if (stockDeductRes.deductedCount > 0) {
+          setStockItems(stockDeductRes.items);
+          setStockMovements(stockDeductRes.movements);
+          latestStockItems = stockDeductRes.items;
+          latestStockMovements = stockDeductRes.movements;
+        }
       }
 
-      const isAdmin = currentUser?.role === 'admin';
       const syncErrors: string[] = [];
       let apiActivationUrl: string | undefined;
 
@@ -2742,10 +2788,10 @@ function MainApp() {
           const syncTasks: Promise<unknown>[] = [
             syncRequisitionsToSheet(spreadsheetId, updated, activeToken),
           ];
-          if (stockDeductRes.deductedCount > 0) {
+          if (stockChanged && latestStockItems && latestStockMovements) {
             syncTasks.push(
-              syncStockItemsToSheet(spreadsheetId, stockDeductRes.items, activeToken),
-              syncStockMovementsToSheet(spreadsheetId, stockDeductRes.movements, activeToken)
+              syncStockItemsToSheet(spreadsheetId, latestStockItems, activeToken),
+              syncStockMovementsToSheet(spreadsheetId, latestStockMovements, activeToken)
             );
           }
           await Promise.allSettled(syncTasks);
@@ -2760,16 +2806,19 @@ function MainApp() {
         }
       }
 
-      const stockNote =
-        stockDeductRes.deductedCount > 0
-          ? ` · ตัดสต๊อก ${stockDeductRes.deductedCount} รายการแล้ว`
-          : '';
+      const stockNote = isEdit
+        ? stockChanged
+          ? ` · ปรับปรุงยอดสต๊อก (${stockDeductedCount} รายการ) แล้ว`
+          : ''
+        : stockDeductedCount > 0
+        ? ` · ตัดสต๊อก ${stockDeductedCount} รายการแล้ว`
+        : '';
 
       logSystemActivityAndSyncSheets(
-        'บันทึกใบเบิกอุปกรณ์',
+        isEdit ? 'แก้ไขใบเบิกอุปกรณ์' : 'บันทึกใบเบิกอุปกรณ์',
         'เบิกอุปกรณ์และเวชภัณฑ์',
         `${record.requisitionNo} · ${record.teamLabel}`,
-        `ผู้ขอเบิก: ${record.requesterName} · ${record.totalItemTypes} รายการ (${record.totalQuantity} ชิ้น/หน่วย)${stockNote}`
+        `${isEdit ? 'แก้ไขโดย' : 'ผู้ขอเบิก'}: ${isEdit ? currentUser?.name || record.requesterName : record.requesterName} · ${record.totalItemTypes} รายการ (${record.totalQuantity} ชิ้น/หน่วย)${stockNote}`
       );
 
       if (!isAdmin) {
@@ -2781,7 +2830,9 @@ function MainApp() {
       } else if (syncErrors.length > 0) {
         setToastNotification({
           type: 'error',
-          title: 'บันทึกใบเบิกในเครื่องแล้ว แต่ซิงค์ Cloud ขัดข้อง',
+          title: isEdit
+            ? 'แก้ไขใบเบิกในเครื่องแล้ว แต่ซิงค์ Cloud ขัดข้อง'
+            : 'บันทึกใบเบิกในเครื่องแล้ว แต่ซิงค์ Cloud ขัดข้อง',
           message: `บันทึกใบเบิก ${record.requisitionNo} แล้ว${stockNote} แต่ ${syncErrors.join(' | ')}`,
           linkUrl: apiActivationUrl || googleSheetsConfig.spreadsheetUrl,
           linkText: apiActivationUrl ? 'เปิดหน้าเปิดใช้งาน API ใน Google Cloud' : 'ตรวจสอบการเชื่อมต่อ Google',
@@ -2789,22 +2840,26 @@ function MainApp() {
       } else if (canWriteCloud) {
         setToastNotification({
           type: 'success',
-          title: 'บันทึกใบเบิกอุปกรณ์และตัดสต๊อกครบถ้วน!',
-          message: `บันทึกใบเบิก ${record.requisitionNo} (${record.totalItemTypes} รายการ)${stockNote} ลง Google Sheets & Google Drive เรียบร้อยแล้ว`,
+          title: isEdit
+            ? 'แก้ไขใบเบิกอุปกรณ์และปรับปรุงสต๊อกแล้ว!'
+            : 'บันทึกใบเบิกอุปกรณ์และตัดสต๊อกครบถ้วน!',
+          message: `${isEdit ? 'แก้ไข' : 'บันทึก'}ใบเบิก ${record.requisitionNo} (${record.totalItemTypes} รายการ)${stockNote} ลง Google Sheets & Google Drive เรียบร้อยแล้ว`,
           linkUrl: googleSheetsConfig.spreadsheetUrl,
           linkText: 'เปิดดูใน Google Sheets',
         });
       } else {
         setToastNotification({
           type: 'success',
-          title: 'ส่งใบเบิกอุปกรณ์และตัดสต๊อกสำเร็จ!',
-          message: `บันทึกใบเบิกเลขที่ ${record.requisitionNo} (${record.totalItemTypes} รายการ, ${record.totalQuantity} หน่วย)${stockNote} เรียบร้อยแล้ว`,
+          title: isEdit
+            ? 'แก้ไขใบเบิกอุปกรณ์และปรับปรุงสต๊อกแล้ว!'
+            : 'ส่งใบเบิกอุปกรณ์และตัดสต๊อกสำเร็จ!',
+          message: `${isEdit ? 'แก้ไข' : 'บันทึก'}ใบเบิกเลขที่ ${record.requisitionNo} (${record.totalItemTypes} รายการ, ${record.totalQuantity} หน่วย)${stockNote} เรียบร้อยแล้ว`,
         });
       }
     } catch (err: any) {
       setToastNotification({
         type: 'error',
-        title: 'เกิดข้อผิดพลาดในการบันทึกใบเบิก',
+        title: isEdit ? 'เกิดข้อผิดพลาดในการแก้ไขใบเบิก' : 'เกิดข้อผิดพลาดในการบันทึกใบเบิก',
         message: err?.message || 'ไม่สามารถบันทึกใบเบิกอุปกรณ์ได้',
       });
     } finally {
@@ -3440,6 +3495,7 @@ function MainApp() {
             currentUser={currentUser}
             vehicles={vehicles}
             records={equipmentRequisitions}
+            stockItems={stockItems}
             onSaveRecord={handleSaveEquipmentRequisition}
             onUpdateStatus={handleUpdateRequisitionStatus}
             onDeleteRecord={handleDeleteEquipmentRequisition}

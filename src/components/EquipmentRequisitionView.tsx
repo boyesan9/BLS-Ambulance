@@ -7,6 +7,7 @@ import {
   EquipmentRequisitionStatus,
   EquipmentTeamType,
   PrintRecordMeta,
+  StockItemRecord,
   UserProfile,
 } from '../types';
 import {
@@ -40,13 +41,15 @@ import {
   AlertCircle,
   Filter,
   FileDown,
+  Edit2,
 } from 'lucide-react';
 
 interface EquipmentRequisitionViewProps {
   currentUser: UserProfile;
   vehicles: AmbulanceVehicle[];
   records: EquipmentRequisitionRecord[];
-  onSaveRecord: (record: EquipmentRequisitionRecord) => void | Promise<void>;
+  stockItems?: StockItemRecord[];
+  onSaveRecord: (record: EquipmentRequisitionRecord, isEdit?: boolean) => void | Promise<void>;
   onUpdateStatus: (id: string, status: EquipmentRequisitionStatus) => void | Promise<void>;
   onDeleteRecord: (id: string) => void | Promise<void>;
   isSubmitting?: boolean;
@@ -58,6 +61,7 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
   currentUser,
   vehicles,
   records,
+  stockItems,
   onSaveRecord,
   onUpdateStatus,
   onDeleteRecord,
@@ -101,17 +105,55 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
   const [customQty, setCustomQty] = useState(1);
 
   // History filters & modals
+  const isAdmin = currentUser.role === 'admin';
   const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | EquipmentRequisitionStatus>('all');
   const [historySearch, setHistorySearch] = useState('');
   const [detailRecord, setDetailRecord] = useState<EquipmentRequisitionRecord | null>(null);
   const [printRecord, setPrintRecord] = useState<EquipmentRequisitionRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EquipmentRequisitionRecord | null>(null);
   const [printStatus, setPrintStatus] = useState<string | null>(null);
+  const [editingRecord, setEditingRecord] = useState<EquipmentRequisitionRecord | null>(null);
+  const [editingStatus, setEditingStatus] = useState<EquipmentRequisitionStatus>('pending');
 
-  const allCatalog = useMemo(
-    () => [...EQUIPMENT_REQUISITION_CATALOG, ...customCatalog],
-    [customCatalog]
-  );
+  const stockById = useMemo(() => {
+    const map = new Map<string, StockItemRecord>();
+    for (const item of stockItems || []) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [stockItems]);
+
+  // Stock inventory is the single source of truth for the requisition item list
+  const stockCatalog: EquipmentRequisitionCatalogItem[] = useMemo(() => {
+    if (stockItems === undefined) {
+      return EQUIPMENT_REQUISITION_CATALOG;
+    }
+    return stockItems.map((item) => ({
+      id: item.id,
+      category: item.category || REQUISITION_CATEGORIES[0],
+      name: item.name,
+      unit: item.unit || 'ชิ้น',
+    }));
+  }, [stockItems]);
+
+  const allCatalog = useMemo(() => {
+    const stockIds = new Set(stockCatalog.map((item) => item.id));
+    return [...stockCatalog, ...customCatalog.filter((item) => !stockIds.has(item.id))];
+  }, [stockCatalog, customCatalog]);
+
+  const catalogCategories = useMemo(() => {
+    const ordered = new Set<string>([...REQUISITION_CATEGORIES]);
+    for (const item of allCatalog) {
+      if (item.category) ordered.add(item.category);
+    }
+    return Array.from(ordered).filter((cat) => allCatalog.some((item) => item.category === cat));
+  }, [allCatalog]);
+
+  React.useEffect(() => {
+    if (categoryFilter !== 'all' && !catalogCategories.includes(categoryFilter)) {
+      setCategoryFilter('all');
+    }
+  }, [categoryFilter, catalogCategories]);
 
   const selectedItems: EquipmentRequisitionLineItem[] = useMemo(() => {
     return allCatalog
@@ -186,6 +228,79 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
     setFormError(null);
   };
 
+  const resetCreateForm = () => {
+    setEditingRecord(null);
+    setEditingStatus('pending');
+    setTeam('team_1');
+    setInspectDay(defaultDate.day);
+    setInspectMonth(defaultDate.month);
+    setInspectYear(defaultDate.year);
+    setSelectedVehicleId('');
+    setRequesterName(currentUser.name || '');
+    setPurposeNotes('');
+    setQtyMap({});
+    setNotesMap({});
+    setSearchQuery('');
+    setCategoryFilter('all');
+    setOnlySelected(false);
+    setFormError(null);
+  };
+
+  const handleStartEdit = (rec: EquipmentRequisitionRecord) => {
+    if (!isAdmin) return;
+    setEditingRecord(rec);
+    setEditingStatus(rec.status);
+    setTeam(rec.team);
+    setInspectDay(rec.inspectDay || defaultDate.day);
+    setInspectMonth(rec.inspectMonth || defaultDate.month);
+    setInspectYear(rec.inspectYear || defaultDate.year);
+    setSelectedVehicleId(rec.vehicleId || '');
+    setRequesterName(rec.requesterName || '');
+    setPurposeNotes(rec.purposeNotes || '');
+
+    // Preserve any custom/removed items from the existing requisition
+    const baseIds = new Set(stockCatalog.map((c) => c.id));
+    setCustomCatalog((prev) => {
+      const next = [...prev];
+      const existingIds = new Set(next.map((c) => c.id));
+      for (const line of rec.items || []) {
+        if (!baseIds.has(line.id) && !existingIds.has(line.id)) {
+          next.push({
+            id: line.id,
+            category: line.category || '5. รายการอุปกรณ์เพิ่มเติม (ระบุเอง)',
+            name: line.name,
+            unit: line.unit || 'ชิ้น',
+          });
+          existingIds.add(line.id);
+        }
+      }
+      return next;
+    });
+
+    const nextQty: Record<string, number> = {};
+    const nextNotes: Record<string, string> = {};
+    for (const line of rec.items || []) {
+      nextQty[line.id] = Number(line.requestedQty) || 0;
+      if (line.notes) {
+        nextNotes[line.id] = line.notes;
+      }
+    }
+    setQtyMap(nextQty);
+    setNotesMap(nextNotes);
+    setSearchQuery('');
+    setCategoryFilter('all');
+    setOnlySelected(false);
+    setFormError(null);
+    setDetailRecord(null);
+    setActiveTab('create');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCancelEdit = () => {
+    resetCreateForm();
+    setActiveTab('history');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (selectedItems.length === 0) {
@@ -198,6 +313,42 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
     const dayStr = inspectDay.trim() || defaultDate.day;
     const monthStr = inspectMonth || defaultDate.month;
     const yearStr = inspectYear.trim() || defaultDate.year;
+
+    if (editingRecord) {
+      if (!isAdmin) return;
+      const nowText = new Date().toLocaleString('th-TH');
+      const updatedRecord: EquipmentRequisitionRecord = {
+        ...editingRecord,
+        team,
+        teamLabel,
+        inspectDay: dayStr,
+        inspectMonth: monthStr,
+        inspectYear: yearStr,
+        requestDateFormatted: `${dayStr} ${monthStr} ${yearStr}`,
+        vehicleId: matchedVehicle?.id,
+        vehicleCode: matchedVehicle?.code,
+        plateNumber: matchedVehicle?.plateNumber,
+        requesterName: requesterName.trim() || editingRecord.requesterName || 'เจ้าหน้าที่',
+        items: selectedItems,
+        totalItemTypes: selectedItems.length,
+        totalQuantity: totalSelectedUnits,
+        status: editingStatus,
+        purposeNotes: purposeNotes.trim(),
+        ...(editingStatus === 'approved' || editingStatus === 'dispensed'
+          ? {
+              approvedBy: editingRecord.approvedBy || currentUser.name,
+              approvedAt: editingRecord.approvedAt || nowText,
+            }
+          : {}),
+        googleSheetsSyncStatus: 'pending',
+      };
+
+      await onSaveRecord(updatedRecord, true);
+      resetCreateForm();
+      setActiveTab('history');
+      return;
+    }
+
     const dayNum = parseInt(dayStr, 10);
     const dayPadded = String(Number.isNaN(dayNum) ? new Date().getDate() : dayNum).padStart(2, '0');
     const monthIdx = THAI_MONTHS.indexOf(monthStr);
@@ -237,7 +388,7 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
       googleSheetsSyncStatus: 'pending',
     };
 
-    await onSaveRecord(record);
+    await onSaveRecord(record, false);
     setQtyMap({});
     setNotesMap({});
     setPurposeNotes('');
@@ -728,7 +879,7 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
                 }`}
               >
                 <PackagePlus className="h-4 w-4" />
-                <span>สร้างใบเบิกอุปกรณ์</span>
+                <span>{editingRecord ? `กำลังแก้ไข (${editingRecord.requisitionNo})` : 'สร้างใบเบิกอุปกรณ์'}</span>
               </button>
             )}
             <button
@@ -785,6 +936,42 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
       {/* ========================================================= */}
       {activeTab === 'create' && (
         <form onSubmit={handleSubmit} className="space-y-5">
+          {editingRecord && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 dark:border-amber-800 dark:bg-amber-950/40">
+              <div className="flex items-start gap-2.5">
+                <Edit2 className="h-4 w-4 text-amber-700 dark:text-amber-400 mt-0.5 shrink-0" />
+                <div>
+                  <p className="text-xs sm:text-sm font-extrabold text-amber-900 dark:text-amber-200">
+                    โหมดแก้ไขใบเบิกอุปกรณ์ (Admin) · เลขที่ {editingRecord.requisitionNo}
+                  </p>
+                  <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+                    เมื่อบันทึกการแก้ไข ระบบจะปรับปรุงยอดสต๊อกกู้ชีพให้ตรงกับรายการใหม่ให้อัตโนมัติ
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <select
+                  value={editingStatus}
+                  onChange={(e) => setEditingStatus(e.target.value as EquipmentRequisitionStatus)}
+                  aria-label="สถานะใบเบิก"
+                  className="rounded-xl border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 focus:border-amber-500 focus:outline-none dark:border-amber-700 dark:bg-slate-900 dark:text-white"
+                >
+                  <option value="pending">สถานะ: รออนุมัติ</option>
+                  <option value="approved">สถานะ: อนุมัติแล้ว</option>
+                  <option value="dispensed">สถานะ: จ่ายอุปกรณ์แล้ว</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200 dark:hover:bg-slate-800"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>ยกเลิกการแก้ไข</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Metadata Card */}
           <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 space-y-4">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -978,7 +1165,7 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
               >
                 ทั้งหมด ({allCatalog.length})
               </button>
-              {REQUISITION_CATEGORIES.map((cat) => (
+              {catalogCategories.map((cat) => (
                 <button
                   key={cat}
                   type="button"
@@ -1077,6 +1264,9 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
                     {group.items.map((item) => {
                       const qty = qtyMap[item.id] || 0;
                       const isSelected = qty > 0;
+                      const stockEntry = stockById.get(item.id);
+                      const stockQty = stockEntry ? Number(stockEntry.currentQty) || 0 : null;
+                      const stockMin = stockEntry ? Number(stockEntry.minQty) || 0 : 0;
                       return (
                         <div
                           key={item.id}
@@ -1097,9 +1287,25 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
                               >
                                 {item.name}
                               </p>
-                              <span className="mt-1 inline-block rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                                หน่วย: {item.unit}
-                              </span>
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                <span className="font-medium">หน่วย: {item.unit}</span>
+                                {stockQty !== null && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span
+                                      className={`font-mono tabular-nums font-semibold ${
+                                        stockQty <= 0
+                                          ? 'text-red-600 dark:text-red-400'
+                                          : stockQty <= stockMin
+                                          ? 'text-amber-600 dark:text-amber-400'
+                                          : 'text-emerald-700 dark:text-emerald-400'
+                                      }`}
+                                    >
+                                      คงเหลือ {stockQty}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
                             </div>
 
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -1165,14 +1371,36 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
                 {ORGANIZATION_NAME} · {team === 'team_1' ? 'ชุดปฏิบัติการที่ 1' : 'ชุดปฏิบัติการที่ 2'} · วันที่ {inspectDay} {inspectMonth} {inspectYear}
               </p>
             </div>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-2xl bg-sky-600 px-6 py-3 text-sm font-extrabold text-white shadow-sm hover:bg-sky-500 active:scale-95 transition-all disabled:opacity-50"
-            >
-              <Send className="h-4 w-4" />
-              <span>{isSubmitting ? 'กำลังบันทึกใบเบิก...' : 'บันทึกใบเบิกอุปกรณ์'}</span>
-            </button>
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              {editingRecord && (
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-2xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <X className="h-4 w-4" />
+                  <span>ยกเลิก</span>
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-2xl px-6 py-3 text-sm font-extrabold text-white shadow-sm active:scale-95 transition-all disabled:opacity-50 ${
+                  editingRecord
+                    ? 'bg-amber-600 hover:bg-amber-500'
+                    : 'bg-sky-600 hover:bg-sky-500'
+                }`}
+              >
+                {editingRecord ? <Edit2 className="h-4 w-4" /> : <Send className="h-4 w-4" />}
+                <span>
+                  {isSubmitting
+                    ? 'กำลังบันทึกใบเบิก...'
+                    : editingRecord
+                    ? 'บันทึกการแก้ไขใบเบิก'
+                    : 'บันทึกใบเบิกอุปกรณ์'}
+                </span>
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -1362,7 +1590,19 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
                         <span>{printedRecords[rec.id]?.printed ? 'พิมพ์แล้ว' : 'พิมพ์ / .PDF'}</span>
                       </button>
 
-                      {currentUser.role === 'admin' && (
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(rec)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300"
+                          title="แก้ไขใบเบิก (Admin)"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                          <span>แก้ไข</span>
+                        </button>
+                      )}
+
+                      {isAdmin && (
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(rec)}
@@ -1406,6 +1646,16 @@ export const EquipmentRequisitionView: React.FC<EquipmentRequisitionViewProps> =
                 </p>
               </div>
               <div className="flex items-center gap-2">
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => handleStartEdit(detailRecord)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-500"
+                  >
+                    <Edit2 className="h-3.5 w-3.5" />
+                    <span>แก้ไข</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

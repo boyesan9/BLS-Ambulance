@@ -1524,6 +1524,39 @@ export function createSeedStockItems(): StockItemRecord[] {
   }));
 }
 
+const PIECE_UNIT_OVERRIDE_IDS = new Set([
+  'req-top-gauze-3x6',
+  'req-top-gauze-6x8',
+  'req-top-gauze-6x12',
+  'req-top-gauze-8x12',
+  'req-eb-3',
+  'req-eb-4',
+  'req-eb-6',
+]);
+
+export function normalizeTopGauzeStockUnits(items: StockItemRecord[]): {
+  items: StockItemRecord[];
+  changed: boolean;
+} {
+  let changed = false;
+  const normalized = items.map((item) => {
+    const shouldBePiece =
+      PIECE_UNIT_OVERRIDE_IDS.has(item.id) ||
+      /ท๊อป(ก๊|ก็)อซ/.test(item.name || '') ||
+      /ผ้าพันเคล็ด\s*EB/i.test(item.name || '');
+    if (shouldBePiece && item.unit !== 'ชิ้น') {
+      changed = true;
+      return {
+        ...item,
+        unit: 'ชิ้น',
+        googleSheetsSyncStatus: 'pending' as const,
+      };
+    }
+    return item;
+  });
+  return { items: normalized, changed };
+}
+
 export function getStoredStockItems(): StockItemRecord[] {
   try {
     const data = localStorage.getItem(STOCK_ITEMS_KEY);
@@ -1538,7 +1571,11 @@ export function getStoredStockItems(): StockItemRecord[] {
       safeLocalStorageSetItem(STOCK_ITEMS_KEY, JSON.stringify(seeded));
       return seeded;
     }
-    return parsed;
+    const { items: normalized, changed } = normalizeTopGauzeStockUnits(parsed);
+    if (changed) {
+      safeLocalStorageSetItem(STOCK_ITEMS_KEY, JSON.stringify(normalized));
+    }
+    return normalized;
   } catch (e) {
     console.error('Error loading stock items from localStorage', e);
     return createSeedStockItems();
@@ -1953,4 +1990,137 @@ export function syncAllRequisitionsToStock(
   };
 }
 
+export function reconcileStockForEditedRequisition(
+  previousReq: EquipmentRequisitionRecord | undefined,
+  updatedReq: EquipmentRequisitionRecord,
+  operatorName: string,
+  operatorRole?: UserProfile['role']
+): {
+  items: StockItemRecord[];
+  movements: StockMovementRecord[];
+  reversedCount: number;
+  deductedCount: number;
+  skippedItems: string[];
+  changed: boolean;
+} {
+  const items = getStoredStockItems();
+  const existingMovements = getStoredStockMovements();
 
+  const refCandidates = new Set<string>();
+  if (previousReq?.requisitionNo) {
+    refCandidates.add(normalizeThaiStockText(previousReq.requisitionNo));
+  }
+  if (updatedReq.requisitionNo) {
+    refCandidates.add(normalizeThaiStockText(updatedReq.requisitionNo));
+  }
+
+  const nextItems = items.map((item) => ({ ...item }));
+  const keptMovements: StockMovementRecord[] = [];
+  let reversedCount = 0;
+
+  const now = Date.now();
+  const nowStr = new Date(now).toLocaleString('th-TH');
+
+  for (const mv of existingMovements) {
+    const normalizedRef = mv.refNo ? normalizeThaiStockText(mv.refNo) : '';
+    if (mv.type === 'requisition_dispense' && normalizedRef && refCandidates.has(normalizedRef)) {
+      let idx = nextItems.findIndex((s) => s.id === mv.itemId);
+      if (idx < 0) {
+        const normName = normalizeThaiStockText(mv.itemName);
+        idx = nextItems.findIndex((s) => normalizeThaiStockText(s.name) === normName);
+      }
+      if (idx >= 0) {
+        const restoreQty = Math.abs(Number(mv.qtyChange) || 0);
+        nextItems[idx] = {
+          ...nextItems[idx],
+          currentQty: (Number(nextItems[idx].currentQty) || 0) + restoreQty,
+          updatedAt: nowStr,
+          updatedBy: operatorName,
+          googleSheetsSyncStatus: 'pending',
+        };
+      }
+      reversedCount += 1;
+    } else {
+      keptMovements.push(mv);
+    }
+  }
+
+  const reqNo = (updatedReq.requisitionNo || updatedReq.id || '').trim();
+  const newMovements: StockMovementRecord[] = [];
+  const skippedItems: string[] = [];
+  let deductedCount = 0;
+
+  if (reqNo && Array.isArray(updatedReq.items)) {
+    for (const reqLine of updatedReq.items) {
+      const reqQty = Number(reqLine.requestedQty) || 0;
+      if (reqQty <= 0) continue;
+
+      let idx = nextItems.findIndex((s) => s.id === reqLine.id);
+      if (idx < 0) {
+        const normalizedLineName = normalizeThaiStockText(reqLine.name);
+        idx = nextItems.findIndex((s) => normalizeThaiStockText(s.name) === normalizedLineName);
+      }
+
+      if (idx < 0) {
+        skippedItems.push(`${reqNo}: ${reqLine.name} (ไม่พบในคลังสต๊อก)`);
+        continue;
+      }
+
+      const target = nextItems[idx];
+      const qtyBefore = Number(target.currentQty) || 0;
+      const qtyAfter = qtyBefore - reqQty;
+
+      nextItems[idx] = {
+        ...target,
+        currentQty: qtyAfter,
+        updatedAt: nowStr,
+        updatedBy: operatorName,
+        googleSheetsSyncStatus: 'pending',
+      };
+
+      newMovements.push({
+        id: `stk-req-${now}-${deductedCount}-${Math.random().toString(36).slice(2, 5)}`,
+        itemId: target.id,
+        itemName: target.name,
+        category: target.category,
+        unit: target.unit,
+        type: 'requisition_dispense',
+        qtyChange: -reqQty,
+        qtyBefore,
+        qtyAfter,
+        refNo: reqNo,
+        recipientOrSource: `${updatedReq.requesterName || '-'} (${updatedReq.teamLabel || '-'})`,
+        note:
+          qtyAfter < 0
+            ? `ตัดสต๊อกตามใบเบิก ${reqNo} (แก้ไขแล้ว · ${updatedReq.requestDateFormatted || ''}) · คงเหลือติดลบ ${qtyAfter} ${target.unit}`.trim()
+            : `ตัดสต๊อกตามใบเบิก ${reqNo} (แก้ไขแล้ว · ${updatedReq.requestDateFormatted || ''})`.trim(),
+        operatorName,
+        operatorRole,
+        createdAt: now + deductedCount,
+        timestamp: nowStr,
+        googleSheetsSyncStatus: 'pending',
+      });
+
+      deductedCount += 1;
+    }
+  }
+
+  const changed = reversedCount > 0 || deductedCount > 0;
+  let finalItems = items;
+  let finalMovements = existingMovements;
+  if (changed) {
+    finalItems = nextItems;
+    saveAllStockItems(finalItems);
+    finalMovements = [...newMovements.slice().reverse(), ...keptMovements].slice(0, 1000);
+    saveAllStockMovements(finalMovements);
+  }
+
+  return {
+    items: finalItems,
+    movements: finalMovements,
+    reversedCount,
+    deductedCount,
+    skippedItems,
+    changed,
+  };
+}
